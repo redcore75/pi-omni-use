@@ -1,0 +1,317 @@
+import type { ActArgs } from '../schemas/tools.ts'
+import { boxCenterToWindowPoint, type Box } from './coordinates.ts'
+import { CuError, type ErrorCode, isErrorCode } from './errors.ts'
+import { type Observation, refind } from './observation.ts'
+import { decide } from './policy.ts'
+import type { ActionRequest, Clock, DesktopDriver, Place, Tree, TreeNode, WindowInfo } from './ports.ts'
+import type { ActionStatus, Run, RunStore } from './run.ts'
+
+const ACTION_MS = 10_000
+const LAUNCH_MS = 30_000
+const QUERY_MS = 5_000
+const SETTLE_TRIES = 4
+const SETTLE_MS = 300
+const APPROVAL_MS = 60_000
+export const MAX_REPEATS = 3
+
+export interface ActionContext {
+  run: Run
+  epoch: number
+  observation: Observation | undefined
+  sensitiveTarget: boolean
+  allowClipboard: boolean
+  /** 확인되지 않은 입력이 남아 있으면 제출 키를 막는다 */
+  textPending: boolean
+  signal?: AbortSignal
+  store: RunStore
+  driver: DesktopDriver
+  clock: Clock
+  hash(text: string): string
+  newId(prefix: string): string
+  /** 사용자에게 묻는다. 물을 수 없으면 undefined */
+  approve(request: { window: string; action: string; effect: string; timeoutMs: number }): Promise<boolean | undefined>
+  /** 새 화면을 읽어 최신 관측으로 만든다 */
+  observe(): Promise<Observation>
+}
+
+export interface ActionOutcome {
+  actionId: string
+  status: ActionStatus
+  delivery: 'not_sent' | 'verified' | 'unverified' | 'uncertain'
+  error?: ErrorCode
+  after?: Observation
+}
+
+/**
+ * 입력을 보내는 유일한 경로. 순서는 표준 아키텍처 2장을 따른다.
+ * 보내기 전의 실패는 CuError로 던지고, 보낸 뒤에는 던지지 않고 결과로 돌려준다.
+ */
+export async function performAction(args: ActArgs, ctx: ActionContext): Promise<ActionOutcome> {
+  const { store, clock, run } = ctx
+  checkArgs(args)
+  if (args.action === 'open_app' && args.appId !== run.targetId) throw new CuError('POLICY_DENIED')
+  if (args.action === 'key' && args.keys?.toLowerCase() === 'enter' && ctx.textPending)
+    throw new CuError('TEXT_MISMATCH')
+
+  const before = args.action === 'open_app' ? undefined : latest(args, ctx.observation)
+  const nodes = [args.elementId, args.toElementId].flatMap((id) => (id ? [lookup(before, id)] : []))
+  const place = before && resolve(args, before)
+
+  const fingerprint = ctx.hash(
+    JSON.stringify([
+      run.runId,
+      args.action,
+      args.keys,
+      args.text,
+      args.box,
+      args.toBox,
+      args.direction,
+      args.amount,
+      ids(nodes),
+      before?.signature,
+    ]),
+  )
+  if (store.repeatCount(run.runId, fingerprint) >= MAX_REPEATS) throw new CuError('NOT_SUPPORTED', '같은 조작 반복')
+
+  const approvalId = await askIfNeeded(args, ctx, nodes, before, fingerprint)
+  const actionId = ctx.newId('a')
+  const prepared = store.prepareAction(
+    {
+      actionId,
+      requestId: ctx.newId('req'),
+      runId: run.runId,
+      kind: args.action,
+      target: {
+        window: before?.window.title ?? args.appId,
+        elements: ids(nodes),
+        ...(args.box ? { box: args.box } : {}),
+      },
+      fingerprint,
+      ...(before ? { observationId: before.id } : {}),
+      ...(args.text !== undefined ? { inputRedacted: `length=${args.text.length}` } : {}),
+      ...(approvalId ? { approvalId } : {}),
+    },
+    ctx.epoch,
+    clock.now(),
+  )
+  if (!prepared.ok) throw new CuError(prepared.code)
+
+  const notSent = (code: ErrorCode): ActionOutcome => {
+    store.settleAction(actionId, 'PREPARED', 'ERROR', clock.now(), { delivery: 'not_sent', errorCode: code })
+    return { actionId, status: 'ERROR', delivery: 'not_sent', error: code }
+  }
+  let request: ActionRequest | undefined
+  try {
+    if (before && place) request = await recheck(args, ctx, before, nodes, place, approvalId !== undefined)
+    if (ctx.signal?.aborted) return notSent('SESSION_UNAVAILABLE')
+  } catch (error) {
+    return notSent(error instanceof CuError ? error.code : 'DRIVER_FAILED')
+  }
+  if (!store.markSent(actionId, ctx.epoch, clock.now())) return notSent('LEASE_LOST')
+
+  // 여기부터는 취소 신호를 넘기지 않는다. 보낸 입력의 결과를 확정하는 것이 먼저다
+  const options = { requestId: actionId, physicalInput: run.physicalInput }
+  const result = await (
+    request && before
+      ? ctx.driver.act(before.window.id, request, { ...options, deadlineMs: ACTION_MS })
+      : ctx.driver.openApp(run.targetId, { ...options, deadlineMs: LAUNCH_MS })
+  ).catch(() => ({ delivery: 'uncertain' as const, errorCode: undefined }))
+
+  const settle = (from: ActionStatus, status: ActionStatus, error?: ErrorCode, after?: Observation): ActionOutcome => {
+    store.settleAction(actionId, from, status, clock.now(), {
+      delivery: result.delivery,
+      progress: status === 'VERIFIED',
+      ...(error ? { errorCode: error } : {}),
+      ...(after ? { observationId: after.id } : {}),
+    })
+    return { actionId, status, delivery: result.delivery, ...(error ? { error } : {}), ...(after ? { after } : {}) }
+  }
+  if (result.delivery === 'uncertain') return settle('SENT', 'UNKNOWN', 'DELIVERY_UNKNOWN')
+  if (result.delivery === 'not_sent') {
+    return settle('SENT', 'ERROR', isErrorCode(result.errorCode) ? result.errorCode : 'DRIVER_FAILED')
+  }
+  store.settleAction(actionId, 'SENT', 'EXECUTED', clock.now(), { delivery: result.delivery })
+
+  // 드라이버의 성공 반환은 증거가 아니다. 새 관측에서 달라진 것을 확인한다
+  const typed = args.action === 'type' ? { text: args.text ?? '', node: nodes[0] } : undefined
+  let after: Observation | undefined
+  for (let i = 0; i < SETTLE_TRIES; i++) {
+    if (i > 0) await clock.sleep(SETTLE_MS)
+    after = await ctx.observe().catch(() => undefined)
+    if (after && (typed ? hasText(after, typed.text, typed.node) : after.signature !== before?.signature)) {
+      return settle('EXECUTED', 'VERIFIED', undefined, after)
+    }
+  }
+  if (!after) return settle('EXECUTED', 'UNKNOWN', 'DELIVERY_UNKNOWN')
+  return settle('EXECUTED', 'FAILED', typed ? 'TEXT_MISMATCH' : undefined, after)
+}
+
+function checkArgs(args: ActArgs): void {
+  const need = (ok: unknown, hint: string) => {
+    if (!ok) throw new CuError('INVALID_ARGS', `${args.action}에는 ${hint}이 필요합니다`)
+  }
+  const start = Number(args.elementId !== undefined) + Number(args.box !== undefined)
+  const end = Number(args.toElementId !== undefined) + Number(args.toBox !== undefined)
+  if (args.action !== 'open_app') need(args.observationId, 'observationId')
+  switch (args.action) {
+    case 'click':
+    case 'double_click':
+    case 'right_click':
+      return need(start === 1, 'elementId와 box 중 하나')
+    case 'type':
+      return need(args.text && !args.box, 'text와 elementId(box 불가)')
+    case 'key':
+      return need(args.keys, 'keys')
+    case 'scroll':
+      return need(args.direction && args.amount && !args.box, 'direction, amount')
+    case 'drag':
+      return need(start === 1 && end === 1, '시작과 끝 위치')
+    case 'focus_window':
+      return need(args.windowId, 'windowId')
+    case 'open_app':
+      return need(args.appId, 'appId')
+    default:
+      return args.action satisfies never
+  }
+}
+
+function latest(args: ActArgs, observation: Observation | undefined): Observation {
+  if (!observation || observation.id !== args.observationId) throw new CuError('STALE_OBSERVATION')
+  if (args.windowId && args.windowId !== observation.window.id) throw new CuError('STALE_OBSERVATION')
+  return observation
+}
+
+function lookup(observation: Observation | undefined, id: string): TreeNode {
+  const node = observation?.nodes.get(id)
+  if (!node) throw new CuError('STALE_OBSERVATION')
+  return node
+}
+
+const ids = (nodes: TreeNode[]) => nodes.map((n) => ({ role: n.role, name: n.name, nativeId: n.nativeId }))
+
+/** 좌표는 보내기 전에 미리 계산해 창 밖이면 기록도 남기지 않고 거부한다 */
+function resolve(args: ActArgs, observation: Observation): { from?: Place; to?: Place } {
+  const point = (box: Box | undefined): Place | undefined => {
+    if (!box) return undefined
+    if (!observation.transform) throw new CuError('INVALID_ARGS', '이미지로 관측한 화면에서만 box를 쓸 수 있습니다')
+    return { windowPoint: boxCenterToWindowPoint(box, observation.transform) }
+  }
+  const from = point(args.box)
+  const to = point(args.toBox)
+  return { ...(from ? { from } : {}), ...(to ? { to } : {}) }
+}
+
+async function askIfNeeded(
+  args: ActArgs,
+  ctx: ActionContext,
+  nodes: TreeNode[],
+  before: Observation | undefined,
+  fingerprint: string,
+): Promise<string | undefined> {
+  const verdict = decide({
+    args,
+    nodes,
+    sensitiveTarget: ctx.sensitiveTarget,
+    allowClipboard: ctx.allowClipboard,
+  })
+  if (verdict.kind === 'deny') throw new CuError('POLICY_DENIED')
+  if (verdict.kind === 'allow') return undefined
+
+  const { store, clock, run } = ctx
+  if (!store.transition(run.runId, 'RUNNING', 'WAIT_APPROVAL', clock.now())) throw new CuError('SESSION_UNAVAILABLE')
+  const answer = await ctx.approve({
+    window: before?.window.title ?? run.targetId,
+    action: [args.action, ...nodes.map((n) => `"${n.name}"`), args.keys].filter(Boolean).join(' '),
+    effect: verdict.effect,
+    timeoutMs: APPROVAL_MS,
+  })
+  // 물을 수 없는 환경에서는 승인으로 보지 않고 WAIT_APPROVAL에 머문다
+  if (answer === undefined) throw new CuError('APPROVAL_DENIED')
+  const approvalId = ctx.newId('ap')
+  store.saveApproval({
+    approvalId,
+    runId: run.runId,
+    actionHash: fingerprint,
+    scope: verdict.effect,
+    decision: answer ? 'APPROVED' : 'DENIED',
+    expiresAt: clock.now() + APPROVAL_MS,
+    ...(before ? { observationId: before.id } : {}),
+  })
+  // 기다리는 동안 사용자가 멈췄으면 상태가 이미 바뀌어 있다
+  if (!store.transition(run.runId, 'WAIT_APPROVAL', 'RUNNING', clock.now())) throw new CuError('SESSION_UNAVAILABLE')
+  if (!answer) throw new CuError('APPROVAL_DENIED')
+  return approvalId
+}
+
+/** 관측과 전송 사이에 화면이 바뀌었는지 다시 확인하고 드라이버 요청을 만든다 */
+async function recheck(
+  args: ActArgs,
+  ctx: ActionContext,
+  before: Observation,
+  nodes: TreeNode[],
+  place: { from?: Place; to?: Place },
+  approved: boolean,
+): Promise<ActionRequest> {
+  const query = { deadlineMs: QUERY_MS }
+  const windows = await ctx.driver.listWindows(ctx.run.targetId, query)
+  const window = windows.find((w) => w.id === before.window.id)
+  // 창 번호는 다른 프로그램에 다시 쓰일 수 있다
+  if (!window || window.pid !== before.window.pid) throw new CuError('STALE_OBSERVATION')
+  if (window.minimized) throw new CuError('TARGET_NOT_READY')
+  const byPoint = place.from !== undefined || place.to !== undefined
+  if (byPoint && !sameBounds(window, before.window)) throw new CuError('STALE_OBSERVATION')
+
+  const tree = await ctx.driver.getTree(window.id, query)
+  if ((approved || byPoint) && !sameScreen(tree, before)) throw new CuError('STALE_OBSERVATION')
+  const fresh = nodes.map((node) => refind(node, tree))
+  return toRequest(args, { from: place.from ?? ref(fresh[0]), to: place.to ?? ref(fresh.at(-1)) })
+}
+
+const ref = (node: TreeNode | undefined): Place | undefined => node && { ref: node.ref }
+
+const sameBounds = (a: WindowInfo, b: WindowInfo) => JSON.stringify(a.bounds) === JSON.stringify(b.bounds)
+
+function sameScreen(tree: Tree, before: Observation): boolean {
+  const key = (n: TreeNode) => JSON.stringify([n.role, n.nativeId, n.name, n.enabled, n.secure ? undefined : n.value])
+  const now = tree.nodes.filter((n) => n.visible).map(key)
+  return JSON.stringify(now) === JSON.stringify([...before.nodes.values()].map(key))
+}
+
+function toRequest(args: ActArgs, at: { from: Place | undefined; to: Place | undefined }): ActionRequest {
+  const must = <T>(value: T | undefined): T => {
+    if (value === undefined) throw new CuError('INVALID_ARGS')
+    return value
+  }
+  const element = at.from && 'ref' in at.from ? { ref: at.from.ref } : {}
+  switch (args.action) {
+    case 'click':
+    case 'double_click':
+    case 'right_click':
+      return { kind: args.action, at: must(at.from) }
+    case 'type':
+      return { kind: 'type', text: must(args.text), ...element }
+    case 'key':
+      return { kind: 'key', keys: must(args.keys).toLowerCase() }
+    case 'scroll':
+      return { kind: 'scroll', direction: must(args.direction), amount: must(args.amount), ...element }
+    case 'drag':
+      return { kind: 'drag', from: must(at.from), to: must(at.to) }
+    case 'focus_window':
+      return { kind: 'focus_window' }
+    case 'open_app':
+      throw new CuError('INVALID_ARGS')
+    default:
+      return args.action satisfies never
+  }
+}
+
+const normalize = (value: string) => value.replace(/\r\n?/g, '\n').normalize('NFC')
+
+function hasText(after: Observation, text: string, target: TreeNode | undefined): boolean {
+  const same = (n: TreeNode) =>
+    !target || (n.role === target.role && n.nativeId === target.nativeId && n.name === target.name)
+  return [...after.nodes.values()].some((n) => {
+    const value = same(n) && n.value !== undefined ? normalize(n.value) : ''
+    return value.includes(normalize(text)) && (!target || value !== normalize(target.value ?? ''))
+  })
+}

@@ -1,0 +1,382 @@
+import { spawn } from 'node:child_process'
+import { createRequire } from 'node:module'
+import { dirname, join, win32 } from 'node:path'
+import { CuError, type ErrorCode } from '../../core/errors.ts'
+import type {
+  ActionOptions,
+  ActionRequest,
+  ActionResult,
+  Capabilities,
+  Capture,
+  Delivery,
+  DesktopDriver,
+  Place,
+  Rect,
+  Tree,
+  TreeNode,
+  WindowInfo,
+} from '../../core/ports.ts'
+import type { TargetConfig } from '../../schemas/config.ts'
+
+/** 원천: 드라이버 매핑. agent-desktop 1.4.1, 응답 형식 2.7 */
+export const DRIVER_VERSION = '1.4.1'
+const MAX_OUTPUT = 32 * 1024 * 1024
+const KILL_GRACE_MS = 2_000
+
+type Json = Record<string, unknown>
+const isObject = (value: unknown): value is Json => typeof value === 'object' && value !== null && !Array.isArray(value)
+const str = (value: unknown) => (typeof value === 'string' ? value : '')
+
+export type CallResult =
+  | { kind: 'not_started' }
+  | { kind: 'no_answer' }
+  | { kind: 'answer'; ok: boolean; data: unknown; code: string; delivery: string }
+
+const DELIVERY: Record<string, Delivery> = {
+  not_delivered: 'not_sent',
+  delivered_verified: 'verified',
+  delivered_unverified: 'unverified',
+}
+
+const CODES: Record<string, ErrorCode> = {
+  STALE_REF: 'STALE_OBSERVATION',
+  SNAPSHOT_NOT_FOUND: 'STALE_OBSERVATION',
+  ELEMENT_NOT_FOUND: 'STALE_OBSERVATION',
+  APP_NOT_FOUND: 'STALE_OBSERVATION',
+  WINDOW_NOT_FOUND: 'STALE_OBSERVATION',
+  AMBIGUOUS_TARGET: 'AMBIGUOUS_TARGET',
+  PERM_DENIED: 'SESSION_UNAVAILABLE',
+  POLICY_DENIED: 'PHYSICAL_INPUT_REQUIRED',
+  TEXT_DROPPED: 'TEXT_MISMATCH',
+  ACTION_NOT_SUPPORTED: 'NOT_SUPPORTED',
+  PLATFORM_NOT_SUPPORTED: 'NOT_SUPPORTED',
+  // 대상이 맨 앞에 없을 때 단축키가 받는 응답
+  ACTION_FAILED: 'TARGET_NOT_READY',
+  TREE_TOO_LARGE: 'OBSERVATION_INCOMPLETE',
+}
+
+/**
+ * 패키지 안의 고정 버전만 쓴다. PATH의 프로그램은 찾지 않는다.
+ * bin/agent-desktop은 설치 스크립트가 Node.js 실행기에서 네이티브 파일로 바꾸므로 부르지 않는다(1.4.1).
+ */
+export function bundledDriver(platform: NodeJS.Platform = process.platform, arch: string = process.arch): string {
+  const manifest = createRequire(import.meta.url).resolve('agent-desktop/package.json')
+  const extension = platform === 'win32' ? '.exe' : ''
+  return join(dirname(manifest), 'bin', `agent-desktop-${platform}-${arch}${extension}`)
+}
+
+export interface DriverOptions {
+  /** 실행 파일의 절대 경로 */
+  command: string
+  /** 항상 앞에 붙일 인수. 시험에서만 쓴다 */
+  prefix?: string[]
+  /** 드라이버 상태를 둘 곳. 기본값(~/.agent-desktop)을 쓰지 않는다 */
+  home: string
+  targets: TargetConfig[]
+  platform: NodeJS.Platform
+  env: NodeJS.ProcessEnv
+  capturePath(): string
+  /** 캡처 파일의 크기를 읽는다 */
+  imageSize(path: string): Promise<{ widthPx: number; heightPx: number }>
+}
+
+export class AgentDesktopDriver implements DesktopDriver {
+  readonly #o: DriverOptions
+
+  constructor(options: DriverOptions) {
+    this.#o = options
+  }
+
+  /** 쉘을 거치지 않는다. 입력 텍스트는 인수가 아니라 stdin으로 보낸다. */
+  call(args: string[], options: { deadlineMs: number; signal?: AbortSignal; stdin?: string }): Promise<CallResult> {
+    return new Promise((resolve) => {
+      const child = spawn(this.#o.command, [...(this.#o.prefix ?? []), ...args], {
+        shell: false,
+        windowsHide: true,
+        env: { ...this.#o.env, AGENT_DESKTOP_HOME: this.#o.home },
+        stdio: ['pipe', 'pipe', 'ignore'],
+      })
+      const chunks: Buffer[] = []
+      let size = 0
+      let started = false
+      let stopped = false
+      let grace: NodeJS.Timeout | undefined
+      const finish = (result: CallResult) => {
+        clearTimeout(timer)
+        clearTimeout(grace)
+        options.signal?.removeEventListener('abort', stop)
+        resolve(result)
+      }
+      const stop = () => {
+        if (stopped) return
+        stopped = true
+        child.kill()
+        // 자식이 끝나지 않아도 기다림은 끝낸다. 결과는 모르는 것으로 처리된다
+        grace = setTimeout(() => {
+          child.kill('SIGKILL')
+          finish({ kind: 'no_answer' })
+        }, KILL_GRACE_MS)
+      }
+      const timer = setTimeout(stop, options.deadlineMs)
+      options.signal?.addEventListener('abort', stop, { once: true })
+      if (options.signal?.aborted) stop()
+      child.on('spawn', () => (started = true))
+      child.on('error', () => finish({ kind: started ? 'no_answer' : 'not_started' }))
+      child.stdout.on('data', (chunk: Buffer) => {
+        size += chunk.length
+        if (size > MAX_OUTPUT) stop()
+        else chunks.push(chunk)
+      })
+      child.on('close', () => finish(stopped ? { kind: 'no_answer' } : parse(Buffer.concat(chunks).toString('utf8'))))
+      // 자식이 먼저 끝나면 쓰기가 실패할 수 있다. 결과는 close에서 정해진다
+      child.stdin.on('error', () => {})
+      child.stdin.end(options.stdin ?? '')
+    })
+  }
+
+  async #query(args: string[], options: { deadlineMs: number; signal?: AbortSignal }): Promise<unknown> {
+    const result = await this.call(args, options)
+    if (result.kind !== 'answer') throw new CuError('DRIVER_FAILED')
+    if (!result.ok) throw new CuError(CODES[result.code] ?? 'DRIVER_FAILED')
+    return result.data
+  }
+
+  async #action(args: string[], options: ActionOptions, stdin?: string): Promise<ActionResult> {
+    const from = performance.now()
+    const result = await this.call([...(options.physicalInput ? ['--headed'] : []), ...args], {
+      deadlineMs: options.deadlineMs,
+      ...(stdin !== undefined ? { stdin } : {}),
+    }).catch((): CallResult => ({ kind: 'no_answer' }))
+    const elapsedMs = Math.round(performance.now() - from)
+    if (result.kind === 'not_started') return { delivery: 'not_sent', errorCode: 'DRIVER_FAILED', elapsedMs }
+    if (result.kind === 'no_answer') return { delivery: 'uncertain', elapsedMs }
+    // 모르는 값은 보냈을 수도 있는 것으로 본다
+    const delivery = DELIVERY[result.delivery] ?? 'uncertain'
+    if (result.ok) return { delivery, elapsedMs }
+    return { delivery, errorCode: CODES[result.code] ?? 'DRIVER_FAILED', elapsedMs }
+  }
+
+  async capabilities(options: { deadlineMs: number; signal?: AbortSignal }): Promise<Capabilities> {
+    const common = {
+      actions: {
+        click: 'yes',
+        double_click: 'physical',
+        right_click: 'yes',
+        type: 'yes',
+        key: 'yes',
+        scroll: 'yes',
+        drag: 'physical',
+        focus_window: 'physical',
+      },
+      canReleaseHeldInput: false,
+      canDetectUserInput: false,
+    } as const
+    // 드라이버는 Wayland도 지원한다고 답하지만 이 제품은 지원하지 않는다(DEC-002)
+    const { platform, env } = this.#o
+    if (platform === 'linux' && (env.XDG_SESSION_TYPE === 'wayland' || (env.WAYLAND_DISPLAY && !env.DISPLAY))) {
+      return { ...common, sessionReady: false, problem: 'wayland' }
+    }
+    if (platform === 'linux' && !env.DISPLAY) return { ...common, sessionReady: false, problem: 'no_desktop' }
+    const data = await this.#query(['status'], options)
+    // macOS는 잠긴 화면을 session.state로 알린다. 다른 OS의 잠금은 이 응답으로 알 수 없다
+    const session = isObject(data) && isObject(data.session) ? data.session : {}
+    if (session.state === 'screen_locked') return { ...common, sessionReady: false, problem: 'locked' }
+    if (session.state === 'no_console_session') return { ...common, sessionReady: false, problem: 'no_desktop' }
+    const permissions = isObject(data) && isObject(data.permissions) ? data.permissions : {}
+    const state = (name: string) => (isObject(permissions[name]) ? str(permissions[name].state) : '')
+    const ok = state('accessibility') === 'granted' && ['granted', 'not_required'].includes(state('screen_recording'))
+    return ok ? { ...common, sessionReady: true } : { ...common, sessionReady: false, problem: 'permission' }
+  }
+
+  async listWindows(targetId: string, options: { deadlineMs: number; signal?: AbortSignal }): Promise<WindowInfo[]> {
+    const data = await this.#query(['list-windows', '--timeout-ms', String(options.deadlineMs)], options)
+    if (!Array.isArray(data)) throw new CuError('DRIVER_FAILED')
+    const owns = await this.#matcher(targetId, options)
+    return data.filter(isObject).flatMap((w) => {
+      const bounds = this.#rect(w.bounds)
+      if (!owns(w) || w.visible === false || !bounds || !str(w.id) || typeof w.pid !== 'number') return []
+      return [
+        {
+          id: str(w.id),
+          pid: w.pid,
+          title: str(w.title),
+          bounds,
+          active: w.is_focused === true,
+          minimized: w.minimized === true,
+        },
+      ]
+    })
+  }
+
+  /** 창 목록에는 실행 파일 경로가 없어 이름만 비교한다(드라이버 매핑 G6) */
+  async #matcher(
+    targetId: string,
+    options: { deadlineMs: number; signal?: AbortSignal },
+  ): Promise<(w: Json) => boolean> {
+    const app = this.#target(targetId)
+    if (this.#o.platform !== 'darwin') {
+      const name = this.#o.platform === 'win32' ? win32.basename(app) : app
+      return (w) => str(w.app_name).toLowerCase() === name.toLowerCase()
+    }
+    const data = await this.#query(['list-apps'], options)
+    const apps = isObject(data) ? Object.values(data).find(Array.isArray) : data
+    const pids = (Array.isArray(apps) ? apps : []).filter(isObject).filter((a) => a.bundle_id === app)
+    return (w) => pids.some((a) => a.pid === w.pid)
+  }
+
+  #target(targetId: string): string {
+    const app = this.#o.targets.find((t) => t.id === targetId)?.app
+    const { platform } = this.#o
+    const name =
+      platform === 'win32' ? app?.windows?.path : platform === 'darwin' ? app?.macos?.bundleId : app?.x11?.wmClass
+    if (!name) throw new CuError('POLICY_DENIED')
+    return name
+  }
+
+  async getTree(
+    windowId: string,
+    options: { deadlineMs: number; signal?: AbortSignal; rootRef?: string },
+  ): Promise<Tree> {
+    const scope = options.rootRef ? ['--root', options.rootRef] : ['--window-id', windowId]
+    const wait = ['--timeout-ms', String(Math.max(500, options.deadlineMs - 1000))]
+    const data = await this.#query(
+      ['snapshot', ...scope, '-i', '--include-bounds', '--max-depth', '50', ...wait],
+      options,
+    )
+    if (!isObject(data) || !isObject(data.tree)) throw new CuError('DRIVER_FAILED')
+    const nodes: TreeNode[] = []
+    this.#collect(data.tree, nodes)
+    return { windowId, complete: data.complete === true, nodes }
+  }
+
+  #collect(node: Json, out: TreeNode[]): void {
+    const states = Array.isArray(node.states) ? node.states.map(str) : []
+    const role = str(node.role)
+    const bounds = this.#rect(node.bounds)
+    if (str(node.ref_id)) {
+      out.push({
+        ref: str(node.ref_id),
+        role,
+        name: str(node.name),
+        enabled: !states.includes('disabled'),
+        visible: !states.includes('offscreen') && !states.includes('hidden'),
+        ...(str(node.native_id) ? { nativeId: str(node.native_id) } : {}),
+        ...(typeof node.value === 'string' ? { value: node.value } : {}),
+        ...(bounds ? { bounds } : {}),
+        ...(/secure|password/i.test([role, ...states].join(' ')) ? { secure: true } : {}),
+      })
+    }
+    for (const child of Array.isArray(node.children) ? node.children : [])
+      if (isObject(child)) this.#collect(child, out)
+  }
+
+  #rect(value: unknown): Rect | undefined {
+    if (!isObject(value)) return undefined
+    const { x, y, width, height } = value
+    if (![x, y, width, height].every((n) => typeof n === 'number' && Number.isFinite(n))) return undefined
+    return {
+      x: Number(x),
+      y: Number(y),
+      width: Number(width),
+      height: Number(height),
+      unit: this.#o.platform === 'darwin' ? 'point' : 'pixel',
+    }
+  }
+
+  async capture(windowId: string, options: { deadlineMs: number; signal?: AbortSignal }): Promise<Capture> {
+    const path = this.#o.capturePath()
+    const data = await this.#query(['list-windows'], options)
+    const window = (Array.isArray(data) ? data : []).filter(isObject).find((w) => w.id === windowId)
+    const windowBounds = this.#rect(window?.bounds)
+    if (!windowBounds) throw new CuError('STALE_OBSERVATION')
+    await this.#query(['screenshot', '--window-id', windowId, path], options)
+    return { windowId, path, ...(await this.#o.imageSize(path)), windowBounds }
+  }
+
+  async openApp(targetId: string, options: ActionOptions): Promise<ActionResult> {
+    let app: string
+    try {
+      app = this.#target(targetId)
+    } catch {
+      return { delivery: 'not_sent', errorCode: 'POLICY_DENIED', elapsedMs: 0 }
+    }
+    const activate = options.physicalInput ? ['--activate'] : []
+    return this.#action(['launch', '--app', app, ...activate, '--timeout', String(options.deadlineMs - 1000)], options)
+  }
+
+  act(windowId: string, request: ActionRequest, options: ActionOptions): Promise<ActionResult> {
+    const refuse = (errorCode: ErrorCode) => Promise.resolve({ delivery: 'not_sent' as const, errorCode, elapsedMs: 0 })
+    switch (request.kind) {
+      case 'click':
+        if ('ref' in request.at) return this.#action(['click', request.at.ref], options)
+        return this.#action(['mouse-click', '--window-id', windowId, '--window-xy', xy(request.at)], options)
+      case 'right_click':
+        if ('ref' in request.at) return this.#action(['right-click', request.at.ref], options)
+        return this.#action(
+          ['mouse-click', '--button', 'right', '--window-id', windowId, '--window-xy', xy(request.at)],
+          options,
+        )
+      case 'double_click':
+        if (!options.physicalInput) return refuse('PHYSICAL_INPUT_REQUIRED')
+        return 'ref' in request.at ? this.#action(['double-click', request.at.ref], options) : refuse('NOT_SUPPORTED')
+      case 'type':
+        // 이 버전의 type은 대상 참조가 필수다
+        return request.ref
+          ? this.#action(['type', request.ref, '--stdin'], options, request.text)
+          : refuse('NOT_SUPPORTED')
+      case 'key':
+        return this.#action(['press', this.#combo(request.keys), '--window-id', windowId], options)
+      case 'scroll':
+        if (!request.ref) return refuse('NOT_SUPPORTED')
+        return this.#action(
+          ['scroll', request.ref, '--direction', request.direction, '--amount', String(request.amount)],
+          options,
+        )
+      case 'drag':
+        if (!options.physicalInput) return refuse('PHYSICAL_INPUT_REQUIRED')
+        if (!('ref' in request.from) || !('ref' in request.to)) return refuse('NOT_SUPPORTED')
+        return this.#action(['drag', '--from', request.from.ref, '--to', request.to.ref], options)
+      case 'focus_window':
+        if (!options.physicalInput) return refuse('PHYSICAL_INPUT_REQUIRED')
+        return this.#action(['focus-window', '--window-id', windowId], options)
+      default:
+        return request satisfies never
+    }
+  }
+
+  #combo(keys: string): string {
+    const primary = this.#o.platform === 'darwin' ? 'cmd' : 'ctrl'
+    const names: Record<string, string> = { primary, enter: 'return' }
+    return keys
+      .split('+')
+      .map((key) => names[key] ?? key)
+      .join('+')
+  }
+
+  async releaseAll(): Promise<'unsupported'> {
+    return 'unsupported'
+  }
+}
+
+const xy = (place: Place) => ('windowPoint' in place ? `${place.windowPoint.x},${place.windowPoint.y}` : '')
+
+/** 종료 코드가 아니라 JSON으로 판단한다 */
+function parse(stdout: string): CallResult {
+  let body: unknown
+  try {
+    body = JSON.parse(stdout)
+  } catch {
+    return { kind: 'no_answer' }
+  }
+  if (!isObject(body) || typeof body.ok !== 'boolean') return { kind: 'no_answer' }
+  const data = isObject(body.data) ? body.data : {}
+  const error = isObject(body.error) ? body.error : {}
+  const disposition = [error.disposition, data.disposition, body.disposition].find(isObject)
+  return {
+    kind: 'answer',
+    ok: body.ok,
+    data: body.data,
+    code: str(error.code),
+    delivery: str(disposition?.delivery) || str(data.delivery),
+  }
+}

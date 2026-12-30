@@ -1,0 +1,49 @@
+import { CuError } from './errors.ts'
+import type { Point, Rect } from './ports.ts'
+
+/** 모델에 보낸 이미지가 캡처의 어느 부분인지. 창 기준 좌표를 되찾는 데 필요한 값만 저장한다 */
+export interface ImageTransform {
+  /** 원본 캡처에서 잘라 낸 영역(물리 픽셀) */
+  cropPx: { x: number; y: number; width: number; height: number }
+  captureWidthPx: number
+  captureHeightPx: number
+  window: Rect
+}
+
+export type Box = readonly number[]
+
+/** 0~1000 정규화 box의 중심을 창 왼쪽 위 기준 좌표로 바꾼다. 단위는 창 bounds와 같다. */
+export function boxCenterToWindowPoint(box: Box, view: ImageTransform): Point {
+  const [x1, y1, x2, y2] = box
+  if (box.length !== 4 || x1 === undefined || y1 === undefined || x2 === undefined || y2 === undefined) {
+    throw new CuError('INVALID_ARGS', 'box는 [x1, y1, x2, y2]입니다')
+  }
+  // 순서를 추측해 고치면 엉뚱한 곳을 누를 수 있다
+  if (x1 > x2 || y1 > y2 || box.some((v) => v < 0 || v > 1000)) throw new CuError('INVALID_ARGS', 'box 순서나 범위')
+
+  const { cropPx, window } = view
+  const xPx = cropPx.x + ((x1 + x2) / 2000) * cropPx.width
+  const yPx = cropPx.y + ((y1 + y2) / 2000) * cropPx.height
+  const point = {
+    x: Math.round((xPx * window.width) / view.captureWidthPx),
+    y: Math.round((yPx * window.height) / view.captureHeightPx),
+  }
+  assertInside(point, window)
+  return point
+}
+
+/** 화면 기준 사각형의 중심을 창 기준 좌표로 바꾼다 */
+export function rectCenterToWindowPoint(rect: Rect, window: Rect): Point {
+  if (rect.unit !== window.unit) throw new CuError('OUT_OF_BOUNDS', '좌표 단위가 다릅니다')
+  const point = {
+    x: Math.round(rect.x - window.x + rect.width / 2),
+    y: Math.round(rect.y - window.y + rect.height / 2),
+  }
+  assertInside(point, window)
+  return point
+}
+
+function assertInside(point: Point, window: Rect): void {
+  const inside = point.x >= 0 && point.y >= 0 && point.x < window.width && point.y < window.height
+  if (!inside || !Number.isFinite(point.x + point.y)) throw new CuError('OUT_OF_BOUNDS')
+}

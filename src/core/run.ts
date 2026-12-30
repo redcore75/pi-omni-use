@@ -1,0 +1,161 @@
+import type { ErrorCode } from './errors.ts'
+import type { Delivery } from './ports.ts'
+
+export type RunState =
+  | 'RUNNING'
+  | 'VERIFYING'
+  | 'COMPACTING'
+  | 'RETRY_WAIT'
+  | 'WAIT_APPROVAL'
+  | 'PAUSED'
+  | 'COMPLETED'
+  | 'CANCELLED'
+  | 'DEADLINE'
+  | 'FAILED'
+
+export type ActionStatus = 'PREPARED' | 'SENT' | 'EXECUTED' | 'VERIFIED' | 'FAILED' | 'ERROR' | 'UNKNOWN'
+
+const STOP = ['PAUSED', 'CANCELLED', 'DEADLINE', 'FAILED'] as const
+
+/** 원천: 상태정의 1장. 여기에 없는 전이는 거부한다 */
+export const TRANSITIONS: Record<RunState, readonly RunState[]> = {
+  RUNNING: ['VERIFYING', 'COMPACTING', 'RETRY_WAIT', 'WAIT_APPROVAL', ...STOP],
+  VERIFYING: ['COMPLETED', 'RUNNING', 'WAIT_APPROVAL', ...STOP],
+  COMPACTING: ['RUNNING', ...STOP],
+  RETRY_WAIT: ['RUNNING', ...STOP],
+  WAIT_APPROVAL: ['RUNNING', 'COMPLETED', ...STOP],
+  PAUSED: ['RUNNING', 'CANCELLED', 'DEADLINE', 'FAILED'],
+  COMPLETED: [],
+  CANCELLED: [],
+  DEADLINE: [],
+  FAILED: [],
+}
+
+export const isEnded = (state: RunState): boolean => TRANSITIONS[state].length === 0
+
+export interface Run {
+  runId: string
+  goal: string
+  state: RunState
+  stateReason: string | null
+  targetId: string
+  configHash: string
+  environment: 'local' | 'docker'
+  dataRoot: string
+  physicalInput: boolean
+  deadlineAt: number
+  maxActions: number
+  actionCount: number
+  resumeStreak: number
+  noProgressStreak: number
+  leaseEpoch: number | null
+}
+
+export type NewRun = Pick<
+  Run,
+  | 'runId'
+  | 'goal'
+  | 'targetId'
+  | 'configHash'
+  | 'environment'
+  | 'dataRoot'
+  | 'physicalInput'
+  | 'deadlineAt'
+  | 'maxActions'
+>
+
+export interface NewAction {
+  actionId: string
+  requestId: string
+  runId: string
+  observationId?: string
+  kind: string
+  /** 조작 대상. 입력 텍스트를 넣지 않는다 */
+  target: Record<string, unknown>
+  fingerprint: string
+  /** 길이와 hash처럼 원문을 되찾을 수 없는 값만 */
+  inputRedacted?: string
+  /** 정책이 승인을 요구한 조작이면 필수. 한 번만 쓸 수 있다 */
+  approvalId?: string
+}
+
+export interface Approval {
+  approvalId: string
+  runId: string
+  actionHash: string
+  observationId?: string
+  scope: string
+  decision: 'APPROVED' | 'DENIED' | 'EXPIRED'
+  expiresAt: number
+}
+
+export interface OpenAction {
+  actionId: string
+  kind: string
+  target: Record<string, unknown>
+  status: ActionStatus
+}
+
+export interface Checkpoint {
+  goal: string
+  targetId: string
+  doneSteps: string[]
+  nextStep: string
+}
+
+export interface ResumeLimits {
+  maxConsecutiveResumes: number
+  maxNoProgress: number
+}
+
+/** 상태와 조작 기록. 한 메서드가 한 트랜잭션이다 */
+export interface RunStore {
+  createRun(run: NewRun, now: number): void
+  getRun(runId: string): Run | undefined
+  openRuns(): Run[]
+  /** 표에 없거나 그사이 상태가 바뀌었으면 false */
+  transition(
+    runId: string,
+    from: RunState,
+    to: RunState,
+    now: number,
+    more?: { reason?: string; verifiedBy?: 'code' | 'model' | 'user' },
+  ): boolean
+  reserveContinuation(
+    runId: string,
+    now: number,
+    limits: ResumeLimits,
+  ): { allowed: true } | { allowed: false; reason: string }
+  acquireLease(runId: string, pid: number, now: number, ttlMs: number): number | undefined
+  releaseLease(runId: string, epoch: number): void
+  recordObservation(o: {
+    observationId: string
+    runId: string
+    targetId: string
+    windowId: string
+    mode: 'structure' | 'visual'
+    contentHash: string
+    complete: boolean
+    now: number
+  }): void
+  /** 상태, 예산, 미확정 조작, lease를 확인하고 PREPARED를 기록한다 */
+  prepareAction(action: NewAction, epoch: number, now: number): { ok: true } | { ok: false; code: ErrorCode }
+  saveApproval(approval: Approval): void
+  markSent(actionId: string, epoch: number, now: number): boolean
+  settleAction(
+    actionId: string,
+    from: ActionStatus,
+    to: ActionStatus,
+    now: number,
+    more?: { delivery?: Delivery; errorCode?: string; observationId?: string; progress?: boolean },
+  ): boolean
+  unknownActions(runId: string): OpenAction[]
+  /** 같은 조작이 화면 변화 없이 연속으로 몇 번 있었는지 */
+  repeatCount(runId: string, fingerprint: string): number
+  saveCheckpoint(runId: string, checkpoint: Checkpoint, now: number): void
+  latestCheckpoint(runId: string): Checkpoint | undefined
+  addEvent(runId: string, type: string, level: 'debug' | 'info' | 'warn' | 'error', payload: object, now: number): void
+  /** 이전 프로세스가 남긴 실행을 정리한다. 자동으로 이어 가지 않는다 */
+  recover(now: number): string[]
+  close(): void
+}

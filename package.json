@@ -27,15 +27,20 @@
     "format": "prettier --write .",
     "format:check": "prettier --check .",
     "typecheck": "tsc",
-    "test": "node --test \"tests/unit/**/*.test.ts\"",
+    "test": "node --disable-warning=ExperimentalWarning --test \"tests/unit/**/*.test.ts\"",
+    "test:integration": "node --disable-warning=ExperimentalWarning --test \"tests/integration/**/*.test.ts\"",
     "docs:check": "node scripts/check-docs.mjs",
-    "check": "npm run format:check && npm run typecheck && npm test && npm run docs:check"
+    "check": "npm run format:check && npm run typecheck && npm test && npm run test:integration && npm run docs:check"
   },
   "peerDependencies": {
     "@earendil-works/pi-coding-agent": "*",
     "typebox": "*"
   },
+  "dependencies": {
+    "agent-desktop": "1.4.1"
+  },
   "devDependencies": {
+    "@earendil-works/pi-ai": "1.12.0",
     "@earendil-works/pi-coding-agent": "1.12.0",
     "@types/node": "22.20.8",
     "prettier": "3.10.3",

@@ -1,4 +1,75 @@
-import type { ExtensionAPI } from '@earendil-works/pi-coding-agent'
+import { type ExtensionAPI, VERSION } from '@earendil-works/pi-coding-agent'
+import { registerCommands, registerDoctor } from './pi-adapter/commands.ts'
+import { unsupportedPiReason } from './pi-adapter/compat.ts'
+import { wireContext } from './pi-adapter/context.ts'
+import { wireEvents } from './pi-adapter/events.ts'
+import { modelProblem, normalizeBox } from './pi-adapter/model.ts'
+import { type Overrides, Session } from './pi-adapter/session.ts'
+import { registerTools } from './pi-adapter/tools.ts'
 
-// 구현을 조립하는 진입점. 이벤트와 도구는 로드맵 A-2부터 연결한다.
-export default function extension(_pi: ExtensionAPI): void {}
+export default function extension(pi: ExtensionAPI): void {
+  assemble(pi, {})
+}
+
+/** 구현을 조립한다. overrides는 시험에서 드라이버와 저장 위치를 바꿀 때만 쓴다 */
+export function assemble(pi: ExtensionAPI, overrides: Overrides, version = VERSION): Session {
+  const session = new Session(pi, overrides)
+  registerDoctor(pi, session)
+
+  const problem = unsupportedPiReason(version)
+  if (problem) {
+    pi.on('session_start', (_event, ctx) => ctx.ui.notify(problem, 'error'))
+    return session
+  }
+
+  registerTools(pi, {
+    cu_observe: (args, { ctx }) => session.call(ctx, (c) => c.observe(args)),
+    cu_act: (args, { ctx, signal }) =>
+      session.call(ctx, (c) => c.act(session.config ? normalizeBox(args, ctx.model, session.config) : args, signal)),
+    cu_wait: (args, { ctx, signal }) => session.call(ctx, (c) => c.wait(args, signal)),
+    cu_note: (args, { ctx }) => session.call(ctx, (c) => c.note(args)),
+    cu_finish: (args, { ctx }) => session.call(ctx, (c) => c.finish(args)),
+  })
+  registerCommands(pi, session)
+
+  const isActive = () => session.isActive()
+  wireEvents(pi, {
+    isActive,
+    reserveContinuation: async () => (await session.controller?.reserveContinuation()) ?? { allowed: false },
+    recordSettled: async (aborted) => session.controller?.recordSettled(aborted),
+  })
+  wireContext(pi, {
+    isActive,
+    maxImages: () => session.config?.context.maxImages ?? 1,
+    forgetBase: () => session.controller?.forgetBase(),
+    setTight: (tight) => session.controller?.setTight(tight),
+    summary: () => session.controller?.summary(),
+    compactStarted: () => session.controller?.compactStarted(),
+    compactEnded: (ok, reason) => session.controller?.compactEnded(ok, reason),
+  })
+
+  pi.on('session_start', (_event, ctx) => {
+    if (!session.hasState()) return
+    session.store().recover(Date.now())
+    const paused = session
+      .store()
+      .openRuns()
+      .filter((run) => run.state === 'PAUSED')
+    // 자동으로 이어 가지 않고 알리기만 한다
+    if (paused[0]) ctx.ui.notify(`멈춘 실행이 있습니다: ${paused[0].goal}\n/cu-resume ${paused[0].runId}`, 'info')
+  })
+  pi.on('turn_start', () => session.controller?.newTurn())
+  pi.on('tool_execution_end', (event) => {
+    // 실행 함수는 예외를 던지지 않으므로 오류는 스키마에 맞지 않은 호출이다
+    if (event.isError && event.toolName.startsWith('cu_') && isActive()) session.controller?.recordInvalidCall()
+  })
+  pi.on('model_select', (event, ctx) => {
+    const reason = isActive() ? modelProblem(event.model) : undefined
+    if (!reason) return
+    session.controller?.pause('model')
+    ctx.abort()
+    ctx.ui.notify(`실행을 멈췄습니다. ${reason}`, 'warning')
+  })
+  pi.on('session_shutdown', () => session.close())
+  return session
+}

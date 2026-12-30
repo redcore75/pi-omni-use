@@ -1,0 +1,191 @@
+import { createHash, randomUUID } from 'node:crypto'
+import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { setTimeout as delay } from 'node:timers/promises'
+import { type ExtensionAPI, type ExtensionContext, resizeImage } from '@earendil-works/pi-coding-agent'
+import { pngSize, isSensitiveApp } from '../adapters/desktop-local.ts'
+import { AgentDesktopDriver, bundledDriver } from '../adapters/drivers/agent-desktop.ts'
+import { Controller } from '../core/controller.ts'
+import type { Clock, DesktopDriver } from '../core/ports.ts'
+import { isEnded, type Run } from '../core/run.ts'
+import { type Config, loadConfig, type TargetConfig } from '../schemas/config.ts'
+import { appDirectory, dataDirProblem, freeBytes, makePrivate } from '../store/paths.ts'
+import { SqliteStore } from '../store/sqlite.ts'
+import { modelProblem } from './model.ts'
+import { TOOL_NAMES, type ToolReply } from './tools.ts'
+
+const HEARTBEAT_MS = 10_000
+
+export interface Overrides {
+  appDir?: string
+  driver?: DesktopDriver
+}
+
+const systemClock: Clock = {
+  now: () => Date.now(),
+  sleep: (ms, signal) => delay(Math.max(0, ms), undefined, signal ? { signal } : {}).catch(() => {}),
+}
+
+const hash = (text: string) => createHash('sha256').update(text).digest('hex')
+
+/** Pi 세션 하나에 묶인 자원. 실행을 시작할 때 만들고 세션이 끝날 때 닫는다 */
+export class Session {
+  readonly appDir: string
+  controller: Controller | undefined
+  config: Config | undefined
+  readonly #pi: ExtensionAPI
+  readonly #overrides: Overrides
+  #store: SqliteStore | undefined
+  #previousTools: string[] | undefined
+  #ctx: ExtensionContext | undefined
+  #timer: NodeJS.Timeout | undefined
+
+  constructor(pi: ExtensionAPI, overrides: Overrides) {
+    this.#pi = pi
+    this.#overrides = overrides
+    this.appDir = overrides.appDir ?? appDirectory(process.platform, process.env)
+  }
+
+  get configPath(): string {
+    return join(this.appDir, 'config.json')
+  }
+
+  isActive(): boolean {
+    return this.controller?.isActive() ?? false
+  }
+
+  hasState(): boolean {
+    return existsSync(join(this.appDir, 'state.db'))
+  }
+
+  store(): SqliteStore {
+    this.#store ??= new SqliteStore(join(makePrivate(this.appDir), 'state.db'))
+    return this.#store
+  }
+
+  readUserConfig(): unknown {
+    return existsSync(this.configPath) ? readJson(this.configPath) : {}
+  }
+
+  loadConfig(ctx: ExtensionContext): Config {
+    const project = join(ctx.cwd, '.pi', 'omni-use.json')
+    const narrow = ctx.isProjectTrusted() && existsSync(project) ? readJson(project) : undefined
+    return loadConfig(this.readUserConfig(), narrow)
+  }
+
+  addTarget(target: TargetConfig): void {
+    const user = this.readUserConfig() as { targets?: unknown[] }
+    const next = { version: 1, ...user, targets: [...(user.targets ?? []), target] }
+    loadConfig(next)
+    makePrivate(this.appDir)
+    writeFileSync(this.configPath, `${JSON.stringify(next, null, 2)}\n`, { mode: 0o600 })
+  }
+
+  dataRoot(config: Config): string {
+    const path = config.storage.dataDir ?? this.appDir
+    const problem = config.storage.dataDir ? dataDirProblem(path) : undefined
+    if (problem) throw new Error(`저장 위치를 쓸 수 없습니다. ${problem}`)
+    makePrivate(path)
+    if (freeBytes(path) < config.storage.minFreeBytes) throw new Error('디스크 여유 공간이 부족합니다.')
+    return path
+  }
+
+  driver(config: Config, root = this.appDir): DesktopDriver {
+    if (this.#overrides.driver) return this.#overrides.driver
+    return this.agentDesktop(config, root)
+  }
+
+  agentDesktop(config: Config, root = this.appDir): AgentDesktopDriver {
+    return new AgentDesktopDriver({
+      command: bundledDriver(),
+      home: join(this.appDir, 'driver'),
+      targets: config.targets,
+      platform: process.platform,
+      env: process.env,
+      capturePath: () => join(makePrivate(join(root, 'captures')), `${randomUUID()}.png`),
+      imageSize: pngSize,
+    })
+  }
+
+  /** 실행을 시작하거나 이어 가기 전에 설정과 자원을 준비한다 */
+  prepare(ctx: ExtensionContext): { controller: Controller; config: Config; dataRoot: string; configHash: string } {
+    if (this.isActive() && this.controller?.run?.state !== 'PAUSED') {
+      throw new Error('이미 진행 중인 실행이 있습니다. /cu-stop으로 끝낸 뒤 시작하세요.')
+    }
+    const problem = modelProblem(ctx.model)
+    if (problem) throw new Error(problem)
+    const config = this.loadConfig(ctx)
+    const dataRoot = this.dataRoot(config)
+    this.#ctx = ctx
+    this.config = config
+    this.controller = new Controller({
+      store: this.store(),
+      driver: this.driver(config, dataRoot),
+      clock: systemClock,
+      config,
+      pid: process.pid,
+      hash,
+      newId: (prefix) => `${prefix}-${randomUUID().slice(0, 8)}`,
+      isSensitive: (id) => {
+        const app = config.targets.find((t) => t.id === id)?.app
+        return [app?.windows?.path, app?.macos?.bundleId, app?.x11?.wmClass].some(
+          (name) => name && isSensitiveApp(name),
+        )
+      },
+      ask: async (title, message, timeoutMs) => {
+        const at = this.#ctx
+        if (!at?.hasUI) return undefined
+        return at.ui.confirm(title, message, timeoutMs ? { timeout: timeoutMs } : {})
+      },
+      loadImage: async (capture, maxLongEdge) => {
+        if (!existsSync(capture.path)) return undefined
+        try {
+          const size = { maxWidth: maxLongEdge, maxHeight: maxLongEdge }
+          const image = await resizeImage(readFileSync(capture.path), 'image/png', size)
+          return image ? { data: image.data, mimeType: image.mimeType } : undefined
+        } finally {
+          // 증거 보존(D-1)을 만들기 전에는 캡처를 남기지 않는다
+          rmSync(capture.path, { force: true })
+        }
+      },
+      onState: (run) => this.#onState(run),
+    })
+    return { controller: this.controller, config, dataRoot, configHash: hash(JSON.stringify(config)) }
+  }
+
+  async call(ctx: ExtensionContext, work: (controller: Controller) => Promise<ToolReply>): Promise<ToolReply> {
+    this.#ctx = ctx
+    if (!this.controller)
+      return { text: JSON.stringify({ ok: false, delivery: 'not_sent', error: 'SESSION_UNAVAILABLE' }) }
+    return work(this.controller)
+  }
+
+  close(): void {
+    this.controller?.pause('session_closed')
+    clearInterval(this.#timer)
+    this.#store?.close()
+    this.#store = undefined
+    this.controller = undefined
+  }
+
+  #onState(run: Run): void {
+    this.#ctx?.ui.setStatus('cu', isEnded(run.state) ? undefined : `CU ${run.state}`)
+    if (isEnded(run.state)) {
+      clearInterval(this.#timer)
+      if (this.#previousTools) this.#pi.setActiveTools(this.#previousTools)
+      this.#previousTools = undefined
+    } else if (!this.#previousTools) {
+      this.#previousTools = this.#pi.getActiveTools().filter((name) => !name.startsWith('cu_'))
+      this.#pi.setActiveTools([...TOOL_NAMES])
+      this.#timer = setInterval(() => this.controller?.heartbeat(), HEARTBEAT_MS).unref()
+    }
+  }
+}
+
+function readJson(path: string): unknown {
+  try {
+    return JSON.parse(readFileSync(path, 'utf8'))
+  } catch {
+    throw new Error(`설정 파일을 읽을 수 없습니다: ${path}`)
+  }
+}

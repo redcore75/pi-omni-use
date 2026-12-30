@@ -1,0 +1,322 @@
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+import type { TreeNode } from '../../src/core/ports.ts'
+import { fixture } from '../fixtures/run-fixture.ts'
+import { button } from '../fixtures/mock-driver.ts'
+
+const SECRET = 'sentinel-입력-🙂'
+
+async function running(settings: Parameters<typeof fixture>[0] = {}, start: { physicalInput?: boolean } = {}) {
+  const f = fixture(settings)
+  await f.start(start)
+  return f
+}
+
+test('요소를 눌러 화면이 바뀌면 VERIFIED이고 변경분을 돌려준다', async () => {
+  const f = await running({ answers: [] })
+  const { id, el } = await f.look()
+  const result = await f.act({ action: 'click', observationId: id, elementId: el('저장') })
+  assert.equal(result.ok, true)
+  assert.equal(result.observation.window.title, '메모*')
+  assert.equal(f.driver.sent.length, 1)
+})
+
+test('T03 이전 관측 ID나 모르는 요소 ID로는 보내지 않는다', async () => {
+  const f = await running()
+  const old = await f.look()
+  const now = await f.look()
+  assert.equal(
+    (await f.act({ action: 'click', observationId: old.id, elementId: old.el('저장') })).error,
+    'STALE_OBSERVATION',
+  )
+  f.controller.newTurn()
+  assert.equal((await f.act({ action: 'click', observationId: now.id, elementId: 'e999' })).error, 'STALE_OBSERVATION')
+  assert.equal(f.driver.sent.length, 0)
+})
+
+const swapped: [string, string, (f: ReturnType<typeof fixture>) => void][] = [
+  ['T27-01 다른 버튼으로 바뀜', 'STALE_OBSERVATION', (f) => (f.driver.nodes[0] = button('열기'))],
+  ['T27-02 같은 버튼이 둘', 'AMBIGUOUS_TARGET', (f) => f.driver.nodes.push(button('저장'))],
+  ['비활성으로 바뀜', 'TARGET_NOT_READY', (f) => (f.driver.nodes[0]!.enabled = false)],
+  ['T27-11 창 번호가 다른 프로세스에 재사용됨', 'STALE_OBSERVATION', (f) => (f.driver.windows[0]!.pid = 999)],
+  ['최소화됨', 'TARGET_NOT_READY', (f) => (f.driver.windows[0]!.minimized = true)],
+]
+for (const [name, code, change] of swapped) {
+  test(`관측 뒤 화면이 달라지면 보내지 않는다: ${name}`, async () => {
+    const f = await running()
+    const { id, el } = await f.look()
+    change(f)
+    const result = await f.act({ action: 'click', observationId: id, elementId: el('저장') })
+    assert.deepEqual([result.error, result.delivery], [code, 'not_sent'])
+    assert.equal(f.driver.sent.length, 0)
+  })
+}
+
+test('T27-05 드라이버가 성공이라고 해도 화면이 그대로면 성공으로 보지 않는다', async () => {
+  const f = await running()
+  f.driver.onAct = () => ({ delivery: 'verified' })
+  const { id, el } = await f.look()
+  const result = await f.act({ action: 'click', observationId: id, elementId: el('저장') })
+  assert.equal(result.ok, false)
+  assert.equal(result.delivery, 'verified')
+})
+
+test('T27-06 늦게 나타나는 변화도 정해진 시간 안에서 기다려 확인한다', async () => {
+  const f = await running()
+  let polls = 0
+  f.driver.onAct = () => {
+    const original = f.driver.getTree.bind(f.driver)
+    f.driver.getTree = async (id) => {
+      if (++polls === 3) f.driver.nodes.push(button('메뉴'))
+      return original(id)
+    }
+  }
+  const { id, el } = await f.look()
+  assert.equal((await f.act({ action: 'click', observationId: id, elementId: el('저장') })).ok, true)
+})
+
+test('T27-10 같은 화면에서 같은 조작은 3번까지만 보내고 계속되면 멈춘다', async () => {
+  const f = await running()
+  f.driver.onAct = () => {}
+  const errors = []
+  for (let i = 0; i < 5; i++) {
+    const { id, el } = await f.look()
+    errors.push((await f.act({ action: 'click', observationId: id, elementId: el('저장') })).error)
+  }
+  assert.equal(f.driver.sent.length, 3)
+  assert.deepEqual(errors.slice(3), ['NOT_SUPPORTED', 'NOT_SUPPORTED'])
+  assert.equal(f.controller.run?.state, 'PAUSED')
+})
+
+test('T06 한글, 영문, 이모지, 여러 줄을 그대로 전달하고 다시 읽어 확인한다', async () => {
+  const f = await running({ answers: [true] })
+  const { id, el } = await f.look()
+  const text = '가나다 abc 🙂\n둘째 줄'
+  assert.equal((await f.act({ action: 'type', observationId: id, elementId: el('본문'), text })).ok, true)
+  assert.equal(f.driver.field('본문').value, text)
+})
+
+test('T27-04 글자가 빠지면 TEXT_MISMATCH이고 Enter를 보내지 않는다', async () => {
+  const f = await running({ answers: [true] })
+  f.driver.onAct = (r) => {
+    if (r.kind === 'type') f.driver.field('본문').value = r.text.slice(0, 1)
+  }
+  let view = await f.look()
+  const typed = await f.act({ action: 'type', observationId: view.id, elementId: view.el('본문'), text: 'abc' })
+  assert.equal(typed.error, 'TEXT_MISMATCH')
+  view = await f.look()
+  assert.equal((await f.act({ action: 'key', observationId: view.id, keys: 'enter' })).error, 'TEXT_MISMATCH')
+  assert.equal(f.driver.sent.length, 1)
+})
+
+test('T13 전달 여부를 모르면 다시 보내지 않고 새 조작을 막는다', async () => {
+  for (const fail of [() => ({ delivery: 'uncertain' as const }), () => Promise.reject(new Error('끊김'))]) {
+    const f = await running()
+    f.driver.onAct = fail
+    let view = await f.look()
+    const first = await f.act({ action: 'click', observationId: view.id, elementId: view.el('저장') })
+    assert.deepEqual([first.error, first.delivery], ['DELIVERY_UNKNOWN', 'uncertain'])
+    view = await f.look()
+    const second = await f.act({ action: 'click', observationId: view.id, elementId: view.el('본문') })
+    assert.equal(second.error, 'DELIVERY_UNKNOWN')
+    assert.equal(f.driver.sent.length, 1)
+    assert.deepEqual(await f.controller.reserveContinuation(), { allowed: false })
+  }
+})
+
+test('한 응답에서 두 번째 조작은 거부한다', async () => {
+  const f = await running()
+  const { id, el } = await f.look()
+  await f.act({ action: 'click', observationId: id, elementId: el('저장') })
+  assert.equal(
+    (await f.act({ action: 'click', observationId: id, elementId: el('저장') })).error,
+    'ONE_ACTION_PER_TURN',
+  )
+})
+
+test('T14 위험한 버튼은 승인받고, 거부하거나 물을 수 없으면 보내지 않는다', async () => {
+  for (const [answer, sent, state] of [
+    [true, 1, 'RUNNING'],
+    [false, 0, 'RUNNING'],
+    [undefined, 0, 'WAIT_APPROVAL'],
+  ] as const) {
+    const f = await running({ answers: [answer] })
+    f.driver.nodes.push(button('결제'))
+    const { id, el } = await f.look()
+    await f.act({ action: 'click', observationId: id, elementId: el('결제') })
+    assert.equal(f.driver.sent.length, sent)
+    assert.equal(f.controller.run?.state, state)
+    assert.match(f.asked[0]!, /메모[\s\S]*결제/)
+  }
+})
+
+test('T14 승인을 기다리는 동안 화면이 바뀌거나 사용자가 멈추면 승인을 쓰지 않는다', async () => {
+  for (const [change, error] of [
+    [(f: ReturnType<typeof fixture>) => f.driver.nodes.push(button('금액 변경됨')), 'STALE_OBSERVATION'],
+    [(f: ReturnType<typeof fixture>) => f.controller.stop(), 'SESSION_UNAVAILABLE'],
+  ] as const) {
+    const f = await running()
+    f.driver.nodes.push(button('결제'))
+    f.deps.ask = async () => {
+      change(f)
+      return true
+    }
+    const { id, el } = await f.look()
+    const result = await f.act({ action: 'click', observationId: id, elementId: el('결제') })
+    assert.equal(result.error, error)
+    assert.equal(f.driver.sent.length, 0)
+  }
+})
+
+test('T14 다른 대상, 금지 키, 암호 입력란은 거부한다', async () => {
+  const f = await running()
+  f.driver.nodes.push({ ...button('암호'), role: 'textfield', secure: true, value: SECRET } as TreeNode)
+  assert.match((await f.controller.observe({ targetId: 'other' })).text, /POLICY_DENIED/)
+  assert.match((await f.controller.observe({ targetId: 'app', mode: 'visual' })).text, /POLICY_DENIED/)
+  for (const args of [
+    { action: 'open_app', appId: 'other' },
+    { action: 'key', keys: 'win+r' },
+    { action: 'type', elementId: '암호', text: 'x' },
+  ] as const) {
+    const view = await f.look()
+    const elementId = args.action === 'type' ? { elementId: view.el(args.elementId) } : {}
+    assert.equal((await f.act({ ...args, observationId: view.id, ...elementId })).error, 'POLICY_DENIED')
+  }
+  assert.equal(f.driver.sent.length, 0)
+})
+
+test('T14 입력한 글자는 DB에 남지 않는다', async () => {
+  const f = await running()
+  const saved: string[] = []
+  const { prepareAction, addEvent } = f.store
+  f.store.prepareAction = (...args) => (saved.push(JSON.stringify(args)), prepareAction.apply(f.store, args))
+  f.store.addEvent = (...args) => (saved.push(JSON.stringify(args)), addEvent.apply(f.store, args))
+  const { id, el } = await f.look()
+  await f.act({ action: 'type', observationId: id, elementId: el('본문'), text: SECRET })
+  assert.equal(saved.length, 1)
+  assert.doesNotMatch(saved.join(), /sentinel/)
+})
+
+test('실제 입력을 허용하지 않은 실행에서는 드래그를 보내지 않고 안내한다', async () => {
+  for (const [physicalInput, sent] of [
+    [false, 0],
+    [true, 1],
+  ] as const) {
+    const f = await running({}, { physicalInput })
+    const { id, el } = await f.look()
+    const result = await f.act({ action: 'drag', observationId: id, elementId: el('저장'), toElementId: el('본문') })
+    if (!physicalInput) assert.equal(result.error, 'PHYSICAL_INPUT_REQUIRED')
+    assert.equal(f.driver.sent.length, sent)
+  }
+})
+
+test('T04 box는 이미지로 관측했을 때만 창 좌표로 바꿔 보내고 창이 움직였으면 거부한다', async () => {
+  for (const moved of [false, true]) {
+    const f = await running({ answers: [true] })
+    const { id } = await f.look()
+    const box = [400, 400, 600, 600]
+    assert.equal((await f.act({ action: 'click', observationId: id, box })).error, 'INVALID_ARGS')
+    f.controller.newTurn()
+    const reply = await f.controller.observe({ targetId: 'app', mode: 'visual' })
+    assert.equal(reply.image?.mimeType, 'image/png')
+    if (moved) f.driver.windows[0]!.bounds.x += 10
+    const result = await f.act({ action: 'click', observationId: JSON.parse(reply.text).observationId, box })
+    if (moved) assert.equal(result.error, 'STALE_OBSERVATION')
+    else assert.deepEqual(f.driver.sent[0]?.request, { kind: 'click', at: { windowPoint: { x: 400, y: 300 } } })
+    assert.equal(f.driver.sent.length, moved ? 0 : 1)
+  }
+})
+
+test('T27-09 구조가 비면 화면으로 바꾸고, 캡처 실패는 빈 화면과 구분한다', async () => {
+  const f = await running()
+  f.driver.nodes = []
+  const empty = await f.controller.observe({ targetId: 'app' })
+  assert.ok(empty.image)
+  assert.deepEqual(JSON.parse(empty.text).elements, [])
+  f.driver.captureResult = new Error('실패')
+  assert.match((await f.controller.observe({ targetId: 'app' })).text, /CAPTURE_FAILED/)
+})
+
+test('T16 기한이 지나면 조작하지 않고 DEADLINE으로 끝낸다', async () => {
+  const f = await running({ config: { run: { maxMinutes: 1 } } })
+  const { id, el } = await f.look()
+  f.clock.time += 60_000
+  assert.equal((await f.act({ action: 'click', observationId: id, elementId: el('저장') })).error, 'BUDGET_EXCEEDED')
+  assert.equal(f.driver.sent.length, 0)
+  assert.equal(f.controller.run?.state, 'DEADLINE')
+})
+
+test('T07 화면을 쓸 수 없으면 원인을 알리고 시작하지 않는다', async () => {
+  const f = fixture()
+  f.driver.session = { sessionReady: false, problem: 'locked' }
+  await assert.rejects(f.start(), /locked/)
+  assert.equal(f.controller.isActive(), false)
+})
+
+test('T10 완료는 사용자가 확인해야 끝나고, 아니라고 하면 이어 간다', async () => {
+  const f = await running({ answers: [false, true] })
+  const finish = async () => JSON.parse((await f.controller.finish({ reason: '저장함', evidenceIds: [] })).text)
+  assert.equal((await finish()).ok, false)
+  assert.equal(f.controller.run?.state, 'RUNNING')
+  assert.equal((await finish()).verifiedBy, 'user')
+  assert.equal(f.controller.isActive(), false)
+  assert.deepEqual(await f.controller.reserveContinuation(), { allowed: false })
+})
+
+test('T11 중단하면 PAUSED가 되고 재개 전에는 어떤 도구도 조작하지 않는다', async () => {
+  const f = await running()
+  const { id, el } = await f.look()
+  await f.controller.recordSettled(true)
+  assert.deepEqual([f.controller.run?.state, f.controller.run?.stateReason], ['PAUSED', 'user'])
+  assert.equal(
+    (await f.act({ action: 'click', observationId: id, elementId: el('저장') })).error,
+    'SESSION_UNAVAILABLE',
+  )
+  await f.controller.resume(f.controller.run!.runId, 'h', new Map())
+  assert.equal((await f.act({ action: 'click', observationId: id, elementId: el('저장') })).error, 'STALE_OBSERVATION')
+  assert.equal(f.driver.sent.length, 0)
+})
+
+test('T15 재개할 때 미확정 조작을 확인하지 않았거나 설정이 다르면 거부한다', async () => {
+  const f = await running()
+  await f.controller.note({ done: '열기', next: '저장' })
+  f.driver.onAct = () => ({ delivery: 'uncertain' })
+  const { id, el } = await f.look()
+  const { actionId } = await f.act({ action: 'click', observationId: id, elementId: el('저장') })
+  f.controller.pause('user')
+  const runId = f.controller.run!.runId
+  await assert.rejects(f.controller.resume(runId, '다름', new Map([[actionId, true]])), /설정/)
+  await assert.rejects(f.controller.resume(runId, 'h', new Map()), /먼저 확인/)
+  await f.controller.resume(runId, 'h', new Map([[actionId, true]]))
+  assert.equal(f.controller.run?.state, 'RUNNING')
+  assert.match(f.controller.summary()!, /메모 저장.*열기.*저장/)
+})
+
+test('보내기 직전에 취소하면 보내지 않는다', async () => {
+  const f = await running()
+  const { id, el } = await f.look()
+  const result = await f.act({ action: 'click', observationId: id, elementId: el('저장') }, AbortSignal.abort())
+  assert.equal(result.delivery, 'not_sent')
+  assert.equal(f.driver.sent.length, 0)
+})
+
+test('형식이 틀린 호출이 3번 이어지면 멈춘다', async () => {
+  const f = await running()
+  for (let i = 0; i < 3; i++) {
+    assert.equal(f.controller.run?.state, 'RUNNING')
+    f.controller.newTurn()
+    assert.equal((await f.act({ action: 'click', observationId: 'x' })).error, 'INVALID_ARGS')
+  }
+  assert.equal(f.controller.run?.state, 'PAUSED')
+})
+
+test('기다리기는 조건이 맞으면 바로, 아니면 시간이 되면 끝난다', async () => {
+  const f = await running()
+  await f.look()
+  const wait = async (value: string) =>
+    JSON.parse((await f.controller.wait({ condition: 'element_visible', value, timeoutMs: 1000 })).text)
+  assert.equal((await wait('저장')).met, true)
+  const before = f.clock.time
+  assert.equal((await wait('없음')).met, false)
+  assert.ok(f.clock.time - before <= 1300)
+})

@@ -1,0 +1,221 @@
+import assert from 'node:assert/strict'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { type TestContext, test } from 'node:test'
+import { type FauxResponseStep, fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai/providers/faux'
+import { assemble } from '../../src/extension.ts'
+import type { Session } from '../../src/pi-adapter/session.ts'
+import { TOOL_NAMES } from '../../src/pi-adapter/tools.ts'
+import { MockDriver } from '../fixtures/mock-driver.ts'
+import { startPi } from './pi-harness.ts'
+
+interface Seen {
+  observationId: string
+  elements: { id: string; label: string }[]
+}
+
+/** 마지막 관측에서 이름으로 요소를 골라 누르는 모의 모델 응답 */
+const observe = () => fauxAssistantMessage(fauxToolCall('cu_observe', { targetId: 'app' }))
+const finish = () => fauxAssistantMessage(fauxToolCall('cu_finish', { reason: '저장함', evidenceIds: [] }))
+const press =
+  (label: string): FauxResponseStep =>
+  (context) => {
+    const texts = context.messages.flatMap((m) => (m.role === 'toolResult' ? m.content : []))
+    const last = texts.flatMap((c) => (c.type === 'text' && c.text.includes('"elements"') ? [c.text] : [])).at(-1)
+    const seen = JSON.parse(last ?? '{}') as Seen
+    const elementId = seen.elements.find((e) => e.label === label)?.id ?? '없음'
+    return fauxAssistantMessage(
+      fauxToolCall('cu_act', { action: 'click', observationId: seen.observationId, elementId }),
+    )
+  }
+
+async function setup(
+  t: TestContext,
+  responses: FauxResponseStep[],
+  more: { appDir?: string; confirm?: (title: string) => boolean; tokensPerSecond?: number; settings?: object } = {},
+) {
+  const appDir = more.appDir ?? mkdtempSync(join(tmpdir(), 'omni 앱 '))
+  const config = { targets: [{ id: 'app', kind: 'desktop', app: {} }], storage: { minFreeBytes: 1 } }
+  writeFileSync(join(appDir, 'config.json'), JSON.stringify(config))
+  const driver = new MockDriver()
+  const asked: string[] = []
+  const notes: string[] = []
+  let session: Session | undefined
+  const pi = await startPi({
+    responses,
+    ...(more.tokensPerSecond ? { tokensPerSecond: more.tokensPerSecond } : {}),
+    ...(more.settings ? { settings: more.settings } : {}),
+    extension: (api) => {
+      session = assemble(api, { appDir, driver })
+    },
+    ui: {
+      confirm: async (title) => {
+        asked.push(title)
+        return more.confirm?.(title) ?? !title.includes('마우스')
+      },
+      select: async (_title, options) => options[0],
+      notify: (message) => void notes.push(message),
+      setStatus: () => {},
+    },
+  })
+  t.after(async () => {
+    await pi.session.extensionRunner.emit({ type: 'session_shutdown', reason: 'quit' })
+    pi.dispose()
+    if (!more.appDir) rmSync(appDir, { recursive: true, force: true, maxRetries: 5 })
+    assert.deepEqual(pi.runtimeErrors, [])
+  })
+  assert.deepEqual(pi.loadErrors, [])
+  assert.ok(session)
+  /** 실행을 시작하는 명령은 모델 응답을 기다리지 않고 돌아오므로 최종 정지까지 기다린다 */
+  const command = async (text: string) => {
+    const settled = new Promise<void>((resolve) => {
+      const off = pi.session.subscribe((event) => {
+        if (event.type !== 'agent_settled') return
+        off()
+        resolve()
+      })
+    })
+    await pi.session.prompt(text)
+    await settled
+  }
+  return { ...pi, appDir, driver, asked, notes, cu: session, command }
+}
+
+test('/cu-start부터 관측, 조작, 사용자 확인까지 실제 Pi에서 끝난다', async (t) => {
+  const f = await setup(t, [observe(), press('저장'), finish(), fauxAssistantMessage('끝')])
+  const before = f.session.getActiveToolNames()
+  await f.command('/cu-start 메모를 저장')
+  assert.equal(f.driver.sent.length, 1)
+  assert.equal(f.driver.sent[0]?.options.physicalInput, false)
+  assert.equal(f.cu.controller?.run?.state, 'COMPLETED')
+  assert.deepEqual(f.asked, [
+    'Computer Use를 시작할까요?',
+    '실제 마우스와 키보드 사용도 허용할까요?',
+    '작업이 끝났나요?',
+  ])
+  assert.equal(f.faux.state.callCount, 4)
+  assert.deepEqual(f.session.getActiveToolNames(), before)
+})
+
+test('T10 모델이 중간에 멈추면 남은 목표를 넣어 이어 가고 완료 뒤에는 요청하지 않는다', async (t) => {
+  let resumed = ''
+  const f = await setup(t, [
+    observe(),
+    fauxAssistantMessage('잠깐 멈춤'),
+    (context) => {
+      resumed = JSON.stringify(context.messages.at(-1))
+      return finish()
+    },
+    fauxAssistantMessage('끝'),
+    fauxAssistantMessage('호출되면 안 됨'),
+  ])
+  await f.command('/cu-start 메모를 저장')
+  assert.match(resumed, /메모를 저장/)
+  assert.equal(f.cu.controller?.run?.state, 'COMPLETED')
+  assert.equal(f.faux.getPendingResponseCount(), 1)
+})
+
+test('T10 진척 없이 계속 멈추면 3번만 이어 가고 PAUSED가 된다', async (t) => {
+  const f = await setup(
+    t,
+    Array.from({ length: 9 }, () => fauxAssistantMessage('모르겠음')),
+  )
+  await f.command('/cu-start 메모를 저장')
+  assert.equal(f.faux.state.callCount, 4)
+  const run = f.cu.controller?.run
+  assert.deepEqual([run?.state, run?.stateReason], ['PAUSED', 'no_progress'])
+  assert.deepEqual(f.session.getActiveToolNames(), [...TOOL_NAMES], '멈춘 동안 다른 도구를 열지 않는다')
+})
+
+test('T11 응답 중 /cu-stop을 쓰면 끝나고 도구 구성이 돌아온다', async (t) => {
+  const f = await setup(t, [fauxAssistantMessage('긴 답변 '.repeat(300)), observe()], { tokensPerSecond: 20 })
+  const before = f.session.getActiveToolNames()
+  const streaming = new Promise<void>((resolve) => {
+    f.session.subscribe((event) => event.type === 'message_update' && resolve())
+  })
+  const run = f.command('/cu-start 메모를 저장')
+  await streaming
+  await f.session.prompt('/cu-stop')
+  await run
+  await f.session.waitForIdle()
+  assert.equal(f.cu.controller?.run?.state, 'CANCELLED')
+  assert.equal(f.faux.state.callCount, 1)
+  assert.equal(f.driver.sent.length, 0)
+  assert.deepEqual(f.session.getActiveToolNames(), before)
+})
+
+test('T15 Pi를 다시 시작하면 자동으로 이어 가지 않고 /cu-resume으로만 이어 간다', async (t) => {
+  const appDir = mkdtempSync(join(tmpdir(), 'omni 재개 '))
+  const first = await setup(
+    t,
+    Array.from({ length: 4 }, () => fauxAssistantMessage('멈춤')),
+    { appDir },
+  )
+  await first.command('/cu-start 메모를 저장')
+  const runId = first.cu.controller!.run!.runId
+
+  const second = await setup(t, [observe(), press('저장'), finish(), fauxAssistantMessage('끝')], { appDir })
+  // after는 등록한 순서로 실행된다. Windows에서는 두 세션이 DB를 닫은 뒤에만 지울 수 있다
+  t.after(() => rmSync(appDir, { recursive: true, force: true, maxRetries: 5 }))
+  assert.match(second.notes.join(), new RegExp(runId))
+  assert.equal(second.faux.state.callCount, 0)
+  await second.command(`/cu-resume ${runId}`)
+  assert.equal(second.cu.controller?.run?.state, 'COMPLETED')
+  assert.equal(second.driver.sent.length, 1)
+})
+
+test('사용자가 시작을 거부하면 실행을 만들지 않는다', async (t) => {
+  const f = await setup(t, [observe()], { confirm: () => false })
+  await f.session.prompt('/cu-start 메모를 저장')
+  assert.equal(f.cu.isActive(), false)
+  assert.equal(f.faux.state.callCount, 0)
+})
+
+test('T28 이미지는 최신 1장만 모델에 보낸다', async (t) => {
+  const images: number[] = []
+  const visual = (): FauxResponseStep => (context) => {
+    images.push(JSON.stringify(context.messages).split('"type":"image"').length - 1)
+    return fauxAssistantMessage(fauxToolCall('cu_observe', { targetId: 'app', mode: 'visual' }))
+  }
+  const f = await setup(t, [visual(), visual(), visual(), visual(), finish(), fauxAssistantMessage('끝')])
+  f.driver.capture = async (windowId) => {
+    const path = join(f.appDir, `cap-${images.length}.png`)
+    writeFileSync(path, ONE_PIXEL)
+    return { windowId, path, widthPx: 1, heightPx: 1, windowBounds: f.driver.windows[0]!.bounds }
+  }
+  await f.command('/cu-start 화면 확인')
+  assert.deepEqual(images, [0, 1, 1, 1])
+})
+
+test('T09 Compact 뒤에는 새 요청 없이 다음 요청에 목표와 단계를 넣는다', async (t) => {
+  let after = ''
+  const f = await setup(
+    t,
+    [
+      fauxAssistantMessage(fauxToolCall('cu_note', { done: '메모 열기', next: '저장 누르기' })),
+      ...Array.from({ length: 4 }, () => fauxAssistantMessage('멈춤')),
+      // Pi는 이전 대화와 진행 중인 턴을 따로 요약한다
+      fauxAssistantMessage('요약'),
+      fauxAssistantMessage('요약'),
+      (context) => {
+        after = JSON.stringify(context.messages.at(-1))
+        return finish()
+      },
+      fauxAssistantMessage('끝'),
+    ],
+    { settings: { compaction: { enabled: false, keepRecentTokens: 1 } } },
+  )
+  await f.command('/cu-start 메모를 저장')
+  const calls = f.faux.state.callCount
+  await f.session.compact()
+  assert.equal(f.faux.state.callCount - calls, 2)
+  assert.equal(after, '', '요약 말고 다른 요청을 보내지 않는다')
+  await f.command(`/cu-resume ${f.cu.controller!.run!.runId}`)
+  assert.match(after, /메모를 저장.*메모 열기.*저장 누르기/)
+})
+
+const ONE_PIXEL = Buffer.from(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==',
+  'base64',
+)
