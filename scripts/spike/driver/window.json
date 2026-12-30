@@ -1,0 +1,18 @@
+{
+  "title": "드라이버 시험 창",
+  "width": 900,
+  "height": 600,
+  "password": "trial-password-5820",
+  "items": [
+    { "id": "save", "kind": "button", "text": "저장", "rect": [30, 30, 110, 40] },
+    { "id": "saveAs", "kind": "button", "text": "다른 이름으로 저장", "rect": [150, 30, 190, 40] },
+    { "id": "swap", "kind": "button", "text": "확인", "rect": [350, 30, 110, 40] },
+    { "id": "slow", "kind": "button", "text": "느린 작업", "rect": [470, 30, 110, 40] },
+    { "id": "name", "kind": "text", "text": "이름", "rect": [30, 100, 300, 28] },
+    { "id": "password", "kind": "password", "text": "암호", "rect": [350, 100, 230, 28] },
+    { "id": "body", "kind": "multiline", "text": "본문", "rect": [30, 150, 550, 180] },
+    { "id": "list", "kind": "list", "text": "항목 목록", "rect": [610, 30, 250, 300] },
+    { "id": "grab", "kind": "button", "text": "끌기", "rect": [30, 380, 140, 60] },
+    { "id": "drop", "kind": "button", "text": "놓기", "rect": [440, 460, 140, 60] }
+  ]
+}

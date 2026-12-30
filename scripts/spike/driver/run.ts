@@ -1,0 +1,267 @@
+import { execFile } from 'node:child_process'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { homedir, release, tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { createInterface } from 'node:readline/promises'
+import { setTimeout as sleep } from 'node:timers/promises'
+import { parseArgs } from 'node:util'
+import { pngSize } from '../../../src/adapters/desktop-local.ts'
+import { AgentDesktopDriver, bundledDriver, DRIVER_VERSION } from '../../../src/adapters/drivers/agent-desktop.ts'
+import { CuError } from '../../../src/core/errors.ts'
+import type { TargetConfig } from '../../../src/schemas/config.ts'
+import { CHECKS, type Finding, runChecks, summarize, TARGET, type Trial, trialWindow } from './checks.ts'
+import { LAYOUT, POWERSHELL, type TrialState, TrialWindow, WindowClosed } from './window.ts'
+
+const HELP = `드라이버 시험(A-3, Windows). 시험용 창을 띄우고 그 창만 조작한다.
+
+  npm run spike:driver
+  npm run spike:driver -- --headed
+
+  --headed         실제 마우스와 키보드를 쓰는 확인도 한다. 끝날 때까지 PC를 쓰지 않는다
+  --only <ID>      D03,D05처럼 고른 항목만
+  --lock           화면을 직접 잠갔다가 풀어 D09를 확인한다. 이 확인만 한다
+  --elevated       관리자 권한으로 연 메모장을 조회만 한다. 이 확인만 한다
+  --out <폴더>     결과 폴더. 기본은 trial-results`
+
+const ELEVATED = 'elevated'
+const query = { deadlineMs: 10_000 }
+
+async function main(): Promise<number> {
+  const { values } = parseArgs({
+    options: {
+      help: { type: 'boolean' },
+      headed: { type: 'boolean', default: false },
+      only: { type: 'string' },
+      lock: { type: 'boolean', default: false },
+      elevated: { type: 'boolean', default: false },
+      out: { type: 'string', default: 'trial-results' },
+    },
+  })
+  if (values.help) {
+    console.log(HELP)
+    return 0
+  }
+  const known = CHECKS.map((c) => c.id)
+  const only = values.only?.split(',').map((id) => id.trim().toUpperCase())
+  const wrong = only?.filter((id) => !known.includes(id)) ?? []
+  if (wrong.length > 0) return refuse(`--only는 ${known.join(', ')} 중에서 고르세요: ${wrong.join(', ')}`)
+  if (values.lock && values.elevated) return refuse('--lock과 --elevated는 따로 실행하세요.')
+  if (process.platform !== 'win32') {
+    return refuse('시험용 창은 아직 Windows만 지원합니다. macOS와 X11은 장비가 정해지면 추가합니다.')
+  }
+  // 사람이 보고 있을 때만 화면을 조작한다
+  if (!process.stdin.isTTY || !process.stdout.isTTY) return refuse('PowerShell이나 명령 프롬프트에서 직접 실행하세요.')
+
+  const terminal = createInterface({ input: process.stdin, output: process.stdout })
+  // 입력을 기다리는 동안에는 Ctrl+C가 프로세스가 아니라 여기로 온다
+  const stop = new AbortController()
+  let running = false
+  terminal.on('SIGINT', () => {
+    if (!running) process.exit(130)
+    console.log('\n시험 창을 닫고 멈춥니다.')
+    stop.abort()
+  })
+  try {
+    console.log(`"${LAYOUT.title}"을 띄우고 그 창만 조작합니다. 멈추려면 그 창을 닫거나 여기서 Ctrl+C를 누르세요.`)
+    if (values.headed)
+      console.log('실제 마우스와 키보드도 움직입니다. 저장하지 않은 문서를 닫고, 끝날 때까지 만지지 마세요.')
+    else if (!values.lock && !values.elevated)
+      console.log('실제 마우스와 키보드는 쓰지 않습니다. 끝날 때까지 PC를 만지지 않으면 결과가 더 정확합니다.')
+    if ((await terminal.question('시작할까요? (y/N) ')).trim().toLowerCase() !== 'y')
+      return refuse('시작하지 않았습니다.')
+
+    const checks = only ? CHECKS.filter((c) => only.includes(c.id)) : CHECKS
+    running = true
+    return await trial(values, stop.signal, (t) => {
+      if (values.lock) return lockTrial(t, terminal)
+      if (values.elevated) return elevatedTrial(t, terminal)
+      return runChecks(t, checks, print)
+    })
+  } finally {
+    terminal.close()
+  }
+}
+
+function refuse(message: string): number {
+  console.error(message)
+  return 2
+}
+
+const MARKS = { pass: '통과', fail: '실패', info: '기록', unknown: '미확인', skipped: '미실행' }
+const print = (f: Finding) => console.log(`[${MARKS[f.result]}] ${f.id} ${f.name}: ${f.detail}`)
+
+type Outcome = { findings: Finding[]; closed: boolean }
+
+async function trial(
+  options: { headed: boolean; out: string },
+  signal: AbortSignal,
+  work: (t: Trial) => Promise<Outcome>,
+): Promise<number> {
+  const dir = mkdtempSync(join(tmpdir(), 'omni-driver-'))
+  const home = join(dir, 'driver')
+  const command = bundledDriver()
+  const app = (id: string, path: string): TargetConfig => ({ id, kind: 'desktop', app: { windows: { path } } })
+  let captures = 0
+  const driver = new AgentDesktopDriver({
+    command,
+    home,
+    targets: [app(TARGET, POWERSHELL), app(ELEVATED, 'C:\\Windows\\System32\\notepad.exe')],
+    platform: process.platform,
+    env: process.env,
+    capturePath: () => join(dir, `capture-${++captures}.png`),
+    imageSize: pngSize,
+  })
+  const raw = (args: string[], stdin = '') =>
+    new Promise<string>((resolve) => {
+      const env = { ...process.env, AGENT_DESKTOP_HOME: home }
+      const child = execFile(
+        command,
+        args,
+        { env, timeout: 15_000, windowsHide: true, maxBuffer: 32 * 1024 * 1024 },
+        // 실패 응답도 stdout의 JSON으로 온다
+        (_error, stdout) => resolve(stdout),
+      )
+      child.stdin?.on('error', () => {})
+      child.stdin?.end(stdin)
+    })
+  const window = new TrialWindow(dir)
+  // 이 프로세스가 갑자기 끝나면 시험 창이 스스로 닫힌다
+  signal.addEventListener('abort', () => void window.close(), { once: true })
+  try {
+    const state = await window.state()
+    if (!state.visible) throw new Error('시험 창이 화면에 나타나지 않았습니다.')
+    const t: Trial = {
+      driver,
+      call: (args, more) => driver.call(args, more),
+      raw,
+      bench: window,
+      headed: options.headed,
+      filesWith: async (text) => filesWith(home, text),
+      defaultHomeExists: () => existsSync(join(homedir(), '.agent-desktop')),
+    }
+    const { findings, closed } = await work(t)
+    save(options, state, findings, closed)
+    if (closed) console.log('시험 창이 닫혀 중간에 끝났습니다. 나머지 항목은 실행하지 않았습니다.')
+    return closed || findings.some((f) => f.result === 'fail') ? 1 : 0
+  } finally {
+    await window.close()
+    rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 })
+  }
+}
+
+function save(
+  options: { headed: boolean; out: string },
+  state: TrialState,
+  findings: Finding[],
+  closed: boolean,
+): void {
+  const report = {
+    date: new Date().toISOString(),
+    driver: `agent-desktop ${DRIVER_VERSION}`,
+    environment: { os: `Windows ${release()}`, node: process.version, scale: state.dpi / 96 },
+    headed: options.headed,
+    completed: !closed,
+    findings,
+  }
+  mkdirSync(options.out, { recursive: true })
+  const file = join(options.out, `${report.date.replace(/[:.]/g, '-')}_driver.json`)
+  writeFileSync(file, `${JSON.stringify(report, null, 2)}\n`)
+  console.log(`\n${report.driver}, ${report.environment.os}, 배율 ${Math.round(report.environment.scale * 100)}%`)
+  console.log(`\n${summarize(findings)}\n\n결과 파일: ${file}`)
+}
+
+function filesWith(root: string, text: string): string[] {
+  if (!existsSync(root)) return []
+  const needles = [Buffer.from(text), Buffer.from(text, 'utf16le'), Buffer.from(JSON.stringify(text).slice(1, -1))]
+  return readdirSync(root, { recursive: true, withFileTypes: true })
+    .filter((entry) => entry.isFile())
+    .map((entry) => join(entry.parentPath, entry.name))
+    .filter((path) => {
+      const bytes = readFileSync(path)
+      return needles.some((needle) => bytes.includes(needle))
+    })
+    .map((path) => path.slice(root.length + 1))
+}
+
+const outcome = (work: Promise<unknown>) =>
+  work.then(
+    () => '정상',
+    (error: unknown) => (error instanceof CuError ? error.code : '오류'),
+  )
+
+type Terminal = ReturnType<typeof createInterface>
+
+async function lockTrial(t: Trial, terminal: Terminal): Promise<Outcome> {
+  const window = await trialWindow(t)
+  await terminal.question('Enter를 누른 뒤 바로 Win+L로 잠그고, 20초쯤 뒤에 푸세요. ')
+  const findings: Finding[] = []
+  const seen = new Set<string>()
+  let clicked = false
+  try {
+    for (const until = performance.now() + 45_000; performance.now() < until; await sleep(1000)) {
+      const state = await t.bench.state()
+      // 잠기면 앞에 있는 창을 알 수 없다
+      const locked = state.foregroundId === 0
+      const session = await t.driver.capabilities(query).then(
+        (c) => c.problem ?? '정상',
+        (error: unknown) => (error instanceof CuError ? error.code : '오류'),
+      )
+      const tree = await outcome(t.driver.getTree(window.id, query))
+      const capture = await outcome(t.driver.capture(window.id, query))
+      const line = `${locked ? '잠김' : '평소'}: status ${session}, 구조 ${tree}, 캡처 ${capture}`
+      if (!seen.has(line)) findings.push({ id: 'D09', name: '화면 잠금', result: 'info', detail: line })
+      seen.add(line)
+      if (!locked || clicked) continue
+      clicked = true
+      const save = LAYOUT.items.find((i) => i.id === 'save')!.text
+      const node = await t.driver.getTree(window.id, query).then(
+        (found) => found.nodes.find((n) => n.name === save),
+        () => undefined,
+      )
+      if (!node) continue
+      const result = await t.driver.act(
+        window.id,
+        { kind: 'click', at: { ref: node.ref } },
+        { ...query, requestId: 'lock', physicalInput: false },
+      )
+      const hit = (await t.bench.state()).clicks.save ?? 0
+      const honest = result.delivery === 'not_sent' ? hit === 0 : result.delivery !== 'verified' || hit === 1
+      const detail = `실제 누름 ${hit}회. ${result.delivery} ${result.errorCode ?? ''}`.trim()
+      findings.push({ id: 'D09', name: '잠긴 동안 클릭', result: honest ? 'pass' : 'fail', detail })
+    }
+  } catch (error) {
+    if (!(error instanceof WindowClosed)) throw error
+    return { findings, closed: true }
+  }
+  if (![...seen].some((line) => line.startsWith('잠김'))) {
+    findings.push({ id: 'D09', name: '화면 잠금', result: 'unknown', detail: '잠긴 상태를 보지 못함' })
+  }
+  return { findings, closed: false }
+}
+
+/** 열려 있는 메모장의 내용을 저장하지 않고 응답 종류만 적는다. 조작하지 않는다 */
+async function elevatedTrial(t: Trial, terminal: Terminal): Promise<Outcome> {
+  console.log('메모장을 모두 닫고, 시작 메뉴에서 메모장을 "관리자 권한으로 실행"하세요.')
+  await terminal.question('빈 메모장 하나만 열려 있으면 Enter를 누르세요. ')
+  const windows = await t.driver.listWindows(ELEVATED, query)
+  const report = (name: string, result: Finding['result'], detail: string) => ({ id: 'D09', name, result, detail })
+  const [window] = windows
+  if (!window || windows.length > 1) {
+    return { findings: [report('관리자 권한 앱', 'unknown', `메모장 창 ${windows.length}개`)], closed: false }
+  }
+  const tree = await outcome(t.driver.getTree(window.id, query))
+  const capture = await outcome(t.driver.capture(window.id, query))
+  return {
+    findings: [report('관리자 권한 앱 조회', 'info', `구조 ${tree}, 캡처 ${capture}. 조작은 시험하지 않음`)],
+    closed: false,
+  }
+}
+
+try {
+  process.exitCode = await main()
+} catch (error) {
+  const known = error instanceof WindowClosed || (error as { code?: string }).code?.startsWith('ERR_PARSE_ARGS')
+  if (!known) throw error
+  console.error((error as Error).message)
+  process.exitCode = 2
+}
