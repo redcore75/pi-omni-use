@@ -29,6 +29,7 @@
     "typecheck": "tsc",
     "test": "node --disable-warning=ExperimentalWarning --test \"tests/unit/**/*.test.ts\"",
     "test:integration": "node --disable-warning=ExperimentalWarning --test \"tests/integration/**/*.test.ts\"",
+    "spike:model": "node --disable-warning=ExperimentalWarning scripts/spike/model/run.ts",
     "docs:check": "node scripts/check-docs.mjs",
     "check": "npm run format:check && npm run typecheck && npm test && npm run test:integration && npm run docs:check"
   },

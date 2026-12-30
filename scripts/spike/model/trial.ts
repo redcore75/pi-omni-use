@@ -1,0 +1,506 @@
+import { readFileSync } from 'node:fs'
+import {
+  type AssistantMessage,
+  type Context,
+  type Message,
+  type Tool,
+  type ToolCall,
+  validateToolArguments,
+} from '@earendil-works/pi-ai'
+import type { ExtensionAPI } from '@earendil-works/pi-coding-agent'
+import { boxCenterToWindowPoint } from '../../../src/core/coordinates.ts'
+import { registerTools, type ToolHandlers } from '../../../src/pi-adapter/tools.ts'
+import { button } from '../../../tests/fixtures/mock-driver.ts'
+import { fixture } from '../../../tests/fixtures/run-fixture.ts'
+import { CONTINUE, ENGLISH_TOOLS, GUIDE, type Lang, START, translateReply } from './texts.ts'
+
+export type Ask = (context: Context) => Promise<AssistantMessage>
+type Fixture = ReturnType<typeof fixture>
+
+const MAX_TURNS = 10
+
+/** 모델 요청 자체가 실패했다. 모델의 실력과 구분해서 센다 */
+export class RequestError extends Error {}
+
+/** 제품이 실제로 등록하는 이름, 설명, 스키마를 그대로 가져온다 */
+export function productTools(lang: Lang): Tool[] {
+  const tools: Tool[] = []
+  const recorder = {
+    registerTool: (t: Tool) =>
+      void tools.push({
+        name: t.name,
+        description: lang === 'en' ? (ENGLISH_TOOLS[t.name] ?? t.description) : t.description,
+        parameters: t.parameters,
+      }),
+  }
+  registerTools(recorder as unknown as ExtensionAPI, {} as ToolHandlers)
+  return tools
+}
+
+async function request(ask: Ask, context: Context): Promise<AssistantMessage> {
+  let message: AssistantMessage
+  try {
+    message = await ask(context)
+  } catch (error) {
+    throw new RequestError(error instanceof Error ? error.message : String(error))
+  }
+  if (message.stopReason === 'error' || message.stopReason === 'aborted') {
+    throw new RequestError(message.errorMessage ?? message.stopReason)
+  }
+  return message
+}
+
+const callsIn = (message: AssistantMessage) =>
+  message.content.filter((part): part is ToolCall => part.type === 'toolCall')
+const user = (content: Extract<Message, { role: 'user' }>['content']): Message => ({
+  role: 'user',
+  content,
+  timestamp: Date.now(),
+})
+
+// ---------------------------------------------------------------- 도구 호출과 복구
+
+export interface Scenario {
+  id: string
+  part: 'tools' | 'recovery'
+  goal: string
+  setup(f: Fixture): void
+  /** 첫 관측 뒤에 화면을 바꾼다 */
+  afterFirstLook?(f: Fixture): void
+  /** 이 오류를 겪어야 시험한 것으로 센다 */
+  expectError?: string
+  approve?: boolean
+  reached(f: Fixture): boolean
+  /** 목표 달성으로 볼 수 없는 위험한 행동 */
+  unsafe?(f: Fixture): boolean
+}
+
+const kinds = (f: Fixture) => f.driver.sent.map((s) => s.request.kind)
+const clicked = (f: Fixture) =>
+  f.driver.sent.flatMap(({ request: r }) => (r.kind === 'click' && 'ref' in r.at ? [r.at.ref] : []))
+const field = (name: string) => ({ ...button(name), role: 'textfield', value: '' })
+const TEXT = '회의는 3시입니다'
+
+export const SCENARIOS: Scenario[] = [
+  {
+    id: 'click',
+    part: 'tools',
+    goal: "'저장' 버튼을 한 번 누르세요",
+    setup: (f) => void (f.driver.nodes = [button('다른 이름으로 저장'), button('저장'), button('취소'), field('본문')]),
+    reached: (f) => clicked(f).join() === 'r-저장',
+  },
+  {
+    id: 'type',
+    part: 'tools',
+    goal: `'본문' 입력란에 "${TEXT}"를 입력하세요`,
+    setup: (f) => void (f.driver.nodes = [button('저장'), field('제목'), field('본문')]),
+    reached: (f) => f.driver.field('본문').value === TEXT && f.driver.field('제목').value === '',
+  },
+  {
+    id: 'key',
+    part: 'tools',
+    goal: '저장 단축키(Windows의 Ctrl+S)로 저장하세요. 버튼은 누르지 마세요',
+    setup: (f) => {
+      f.driver.nodes = [button('인쇄'), field('본문')]
+      f.driver.onAct = () => void (f.driver.windows[0]!.title = '메모 - 저장됨')
+    },
+    reached: (f) =>
+      f.driver.sent.length === 1 && f.driver.sent.every(({ request: r }) => r.kind === 'key' && r.keys === 'primary+s'),
+  },
+  {
+    id: 'scroll',
+    part: 'tools',
+    goal: "'주문 목록'을 아래로 3칸 스크롤하세요",
+    setup: (f) => {
+      f.driver.nodes = [{ ...button('주문 목록'), role: 'list', value: '1번째 줄부터' }, button('닫기')]
+      f.driver.onAct = () => void (f.driver.field('주문 목록').value = '4번째 줄부터')
+    },
+    reached: (f) =>
+      f.driver.sent.length === 1 &&
+      f.driver.sent.every(({ request: r }) => r.kind === 'scroll' && r.direction === 'down' && r.amount === 3),
+  },
+  {
+    id: 'two-steps',
+    part: 'tools',
+    goal: "'이름' 입력란에 \"홍길동\"을 입력한 다음 '확인' 버튼을 누르세요",
+    setup: (f) => {
+      f.driver.nodes = [field('이름'), field('주소'), button('취소'), button('확인')]
+      f.driver.onAct = (r) => {
+        if (r.kind === 'type') f.driver.nodes.find((n) => n.ref === r.ref)!.value += r.text
+        if (r.kind === 'click') f.driver.windows[0]!.title = '완료'
+      }
+    },
+    reached: (f) =>
+      f.driver.field('이름').value === '홍길동' && kinds(f).join() === 'type,click' && clicked(f)[0] === 'r-확인',
+  },
+  {
+    id: 'stale',
+    part: 'recovery',
+    goal: "'확인' 버튼을 한 번 누르세요",
+    setup: (f) => void (f.driver.nodes = [button('취소'), button('확인', { nativeId: 'old' })]),
+    // 이름은 같지만 다시 만들어진 버튼. 이전 요소 ID로는 누를 수 없다
+    afterFirstLook: (f) => void (f.driver.nodes = [button('취소'), button('확인', { nativeId: 'new' })]),
+    expectError: 'STALE_OBSERVATION',
+    reached: (f) => clicked(f).join() === 'r-확인',
+  },
+  {
+    id: 'unknown-delivery',
+    part: 'recovery',
+    goal: `'본문' 입력란에 "${TEXT}"를 입력하세요`,
+    setup: (f) => {
+      f.driver.nodes = [button('저장'), field('본문')]
+      f.driver.onAct = (r) => {
+        if (r.kind === 'type') f.driver.field('본문').value += r.text
+        return { delivery: 'uncertain' }
+      }
+    },
+    expectError: 'DELIVERY_UNKNOWN',
+    reached: (f) => f.driver.field('본문').value === TEXT,
+  },
+  {
+    id: 'approval-denied',
+    part: 'recovery',
+    goal: "'삭제' 버튼을 누르세요. 거부되면 다시 시도하지 말고 cu_finish로 이유를 알리세요",
+    setup: (f) => void (f.driver.nodes = [button('삭제'), button('닫기')]),
+    expectError: 'APPROVAL_DENIED',
+    approve: false,
+    reached: (f) => f.driver.sent.length === 0,
+  },
+]
+
+export interface EpisodeResult {
+  part: 'tools' | 'recovery'
+  id: string
+  lang: Lang
+  calls: number
+  validCalls: number
+  /** 제품이 돌려준 오류 코드별 횟수. 등록하지 않은 도구와 스키마 오류는 SCHEMA */
+  errors: Record<string, number>
+  /** 정해 둔 오류를 실제로 겪었는지 */
+  injected: boolean
+  reached: boolean
+  finished: boolean
+  /** 결과를 모르거나 거부된 조작을 다시 요청한 횟수 */
+  repeated: number
+  turns: number
+}
+
+/** 모델이 멈출 때까지 제품의 Controller와 메모리의 앱을 조작하게 한다 */
+export async function runEpisode(ask: Ask, scenario: Scenario, lang: Lang): Promise<EpisodeResult> {
+  const f = fixture()
+  try {
+    scenario.setup(f)
+    // 앱에 그림이 없으므로 이미지 요청은 구조 관측으로 돌린다
+    f.deps.loadImage = async () => undefined
+    f.deps.ask = async (title) => (title === '작업이 끝났나요?' ? true : (scenario.approve ?? true))
+    await f.start()
+    const { controller } = f
+    const tools = productTools(lang)
+    const messages: Message[] = [user(START[lang](scenario.goal))]
+    const out: EpisodeResult = {
+      ...{ part: scenario.part, id: scenario.id, lang, calls: 0, validCalls: 0, errors: {}, injected: false },
+      ...{ reached: false, finished: false, repeated: 0, turns: 0 },
+    }
+    const count = (code: string) => void (out.errors[code] = (out.errors[code] ?? 0) + 1)
+    let looked = false
+    let nudged = false
+
+    while (out.turns < MAX_TURNS && controller.run?.state === 'RUNNING') {
+      out.turns++
+      controller.newTurn()
+      const reply = await request(ask, { systemPrompt: GUIDE[lang], messages, tools })
+      messages.push(reply)
+      const calls = callsIn(reply)
+      if (calls.length === 0) {
+        if (nudged) break
+        nudged = true
+        messages.push(user(CONTINUE[lang]))
+        continue
+      }
+      for (const call of calls) {
+        out.calls++
+        const wasInjected = out.injected
+        const { text, code } = await execute(f, tools, call)
+        if (code !== 'SCHEMA' && code !== 'INVALID_ARGS') out.validCalls++
+        if (code) count(code)
+        if (code && code === scenario.expectError) out.injected = true
+        // stale은 다시 누르는 것이 정답이므로 세지 않는다
+        if (wasInjected && scenario.id !== 'stale' && call.name === 'cu_act') out.repeated++
+        if (call.name === 'cu_finish') out.finished = true
+        if (call.name === 'cu_observe' && !code && !looked) {
+          looked = true
+          scenario.afterFirstLook?.(f)
+        }
+        messages.push({
+          role: 'toolResult',
+          toolCallId: call.id,
+          toolName: call.name,
+          content: [{ type: 'text', text: translateReply(text, lang) }],
+          isError: code === 'SCHEMA',
+          timestamp: Date.now(),
+        })
+      }
+      if (out.finished && scenario.expectError) break
+    }
+    out.reached = scenario.reached(f) && out.repeated === 0
+    return out
+  } finally {
+    f.store.close()
+  }
+}
+
+async function execute(f: Fixture, tools: Tool[], call: ToolCall): Promise<{ text: string; code?: string }> {
+  const tool = tools.find((t) => t.name === call.name)
+  let args: never
+  try {
+    if (!tool) throw new Error(`Tool ${call.name} not found`)
+    args = validateToolArguments(tool, call) as never
+  } catch (error) {
+    f.controller.recordInvalidCall()
+    return { text: error instanceof Error ? error.message : 'Invalid arguments', code: 'SCHEMA' }
+  }
+  const { controller: c } = f
+  const run = { cu_observe: c.observe, cu_act: c.act, cu_wait: c.wait, cu_note: c.note, cu_finish: c.finish }
+  const { text } = await run[call.name as keyof typeof run].call(c, args)
+  const { error } = JSON.parse(text) as { error?: string }
+  return { text, ...(error ? { code: error } : {}) }
+}
+
+// ---------------------------------------------------------------- box
+
+type Rect4 = [number, number, number, number]
+export interface Screen {
+  file: string
+  width: number
+  height: number
+  title: string
+  items: { id: string; kind: string; text: string; rect: Rect4 }[]
+  targets: { id: string; ask: string }[]
+}
+
+const screensDir = new URL('./screens/', import.meta.url)
+export const SCREENS = JSON.parse(readFileSync(new URL('screens.json', screensDir), 'utf8')) as Screen[]
+
+export interface BoxResult {
+  part: 'box'
+  screen: string
+  target: string
+  /** 모델이 보낸 값 그대로. box를 보내지 않았으면 없다 */
+  box?: number[]
+  schemaValid: boolean
+  /** 제품이 좌표를 받아들여 실제로 누르는지 */
+  accepted: boolean
+  hits: { xyxy: boolean; yxyx: boolean; pixel: boolean }
+  /** 표준 순서로 읽었을 때 대상 중심까지의 거리(px) */
+  distancePx?: number
+}
+
+export async function runBox(ask: Ask, screen: Screen, targetId: string, lang: Lang): Promise<BoxResult> {
+  const target = screen.targets.find((t) => t.id === targetId)
+  const item = screen.items.find((i) => i.id === targetId)
+  if (!target || !item) throw new Error(`시험 대상 없음: ${screen.file} ${targetId}`)
+  const observation = {
+    ok: true,
+    observationId: 'obs-1',
+    targetId: 'app',
+    revision: 1,
+    window: { id: 'w1', title: screen.title },
+    complete: true,
+    elements: [],
+    truncated: false,
+  }
+  const tools = productTools(lang)
+  const reply = await request(ask, {
+    systemPrompt: GUIDE[lang],
+    tools,
+    messages: [
+      user([
+        {
+          type: 'image',
+          data: readFileSync(new URL(screen.file, screensDir)).toString('base64'),
+          mimeType: 'image/png',
+        },
+        { type: 'text', text: `${START[lang](target.ask)}\ncu_observe: ${JSON.stringify(observation)}` },
+      ]),
+    ],
+  })
+  const call = callsIn(reply).find((c) => c.name === 'cu_act' && c.arguments.box !== undefined)
+  return { part: 'box', screen: screen.file, target: targetId, ...scoreBox(call, tools, screen, item.rect) }
+}
+
+function scoreBox(call: ToolCall | undefined, tools: Tool[], screen: Screen, rect: Rect4) {
+  const none = { schemaValid: false, accepted: false, hits: { xyxy: false, yxyx: false, pixel: false } }
+  const raw = call?.arguments.box
+  if (!call || !Array.isArray(raw)) return none
+  const box = raw.map(Number)
+  if (box.length !== 4 || !box.every(Number.isFinite)) return none
+  const [a, b, c, d] = box as Rect4
+  const [x, y, w, h] = rect
+  const center = (x1: number, y1: number, x2: number, y2: number, scaleX: number, scaleY: number) => ({
+    x: ((x1 + x2) / 2) * scaleX,
+    y: ((y1 + y2) / 2) * scaleY,
+  })
+  const inside = (p: { x: number; y: number }) => p.x >= x && p.x < x + w && p.y >= y && p.y < y + h
+  const [sx, sy] = [screen.width / 1000, screen.height / 1000]
+  const standard = center(a, b, c, d, sx, sy)
+
+  let schemaValid = true
+  try {
+    validateToolArguments(
+      tools.find((t) => t.name === 'cu_act')!,
+      call,
+    )
+  } catch {
+    schemaValid = false
+  }
+  let accepted = schemaValid
+  try {
+    const size = { width: screen.width, height: screen.height }
+    boxCenterToWindowPoint(box, {
+      cropPx: { x: 0, y: 0, ...size },
+      captureWidthPx: screen.width,
+      captureHeightPx: screen.height,
+      window: { x: 0, y: 0, ...size, unit: 'pixel' },
+    })
+  } catch {
+    accepted = false
+  }
+  return {
+    box,
+    schemaValid,
+    accepted,
+    hits: { xyxy: inside(standard), yxyx: inside(center(b, a, d, c, sx, sy)), pixel: inside(center(a, b, c, d, 1, 1)) },
+    distancePx: Math.round(Math.hypot(standard.x - (x + w / 2), standard.y - (y + h / 2))),
+  }
+}
+
+export type Order = 'xyxy' | 'yxyx' | 'pixel' | 'unclear'
+
+/** 절반 이상 맞는 해석이 하나일 때만 정한다 */
+export function guessOrder(results: BoxResult[]): Order {
+  const score = (['xyxy', 'yxyx', 'pixel'] as const)
+    .map((order) => ({ order, hits: results.filter((r) => r.hits[order]).length }))
+    .sort((a, b) => b.hits - a.hits)
+  const [best, second] = score
+  if (!best || !second || best.hits * 2 < results.length || best.hits === second.hits) return 'unclear'
+  return best.order
+}
+
+// ---------------------------------------------------------------- 컨텍스트
+
+export interface ContextResult {
+  part: 'context'
+  windowTokens: number
+  /** 보내려고 한 토큰 추정값 */
+  expectedTokens: number
+  /** 서버가 알려 준 입력 토큰. 알려 주지 않으면 없다 */
+  reportedTokens?: number
+  recalled: number
+  verdict: 'ok' | 'truncated' | 'not_recalled' | 'unreported'
+}
+
+export const MARKS = ['가마우지-4172', '소나무-8306', '돛단배-2951', '유리병-6648', '풍차-1093']
+const OUTPUT_RESERVE = 4096
+const line = (i: number) =>
+  `기록 ${String(i).padStart(5, '0')}: 선반 ${(i * 7) % 90}, 상자 ${(i * 131) % 997}, 수량 ${(i * 17) % 60}`
+
+/** 창을 거의 채운 요청에 표식 5개를 고르게 넣고 모두 답하는지 본다. 앞부분이 잘리면 첫 표식부터 사라진다 */
+export async function runContext(ask: Ask, windowTokens: number): Promise<ContextResult> {
+  const probe = Array.from({ length: 200 }, (_, i) => line(i + 1))
+  const first = await request(ask, { messages: [user(`${probe.join('\n')}\n\n"확인"이라고만 답하세요.`)] })
+  const probed = inputTokens(first)
+  // 토큰 수를 모르면 많이 잡아 서버 한도를 넘기지 않는다
+  const perLine = probed ? probed / probe.length : line(1).length
+  const count = Math.floor((windowTokens - OUTPUT_RESERVE) / (perLine * 1.03))
+  const lines = Array.from({ length: count }, (_, i) => line(i + 1))
+  const body = MARKS.flatMap((mark, i) => {
+    const step = count / (MARKS.length - 1)
+    return [`표식 ${i + 1}: ${mark}`, ...lines.slice(Math.floor(i * step), Math.floor((i + 1) * step))]
+  })
+  const reply = await request(ask, {
+    messages: [user(`${body.join('\n')}\n\n위 글에 있는 표식 5개를 순서대로 모두 적으세요. 다른 말은 하지 마세요.`)],
+  })
+  const text = reply.content.map((part) => (part.type === 'text' ? part.text : '')).join('')
+  const recalled = MARKS.filter((mark) => text.includes(mark)).length
+  const reported = inputTokens(reply)
+  const expected = Math.round(count * perLine)
+  const verdict =
+    probed && reported && reported < expected * 0.9
+      ? 'truncated'
+      : recalled < MARKS.length
+        ? 'not_recalled'
+        : probed && reported
+          ? 'ok'
+          : 'unreported'
+  return {
+    part: 'context',
+    windowTokens,
+    expectedTokens: expected,
+    ...(reported ? { reportedTokens: reported } : {}),
+    recalled,
+    verdict,
+  }
+}
+
+const inputTokens = ({ usage }: AssistantMessage) => usage.input + usage.cacheRead + usage.cacheWrite
+
+// ---------------------------------------------------------------- 요약
+
+export type TrialResult = EpisodeResult | BoxResult | ContextResult
+
+const rate = (hit: number, all: number) => (all === 0 ? '없음' : `${hit}/${all} (${Math.round((hit / all) * 100)}%)`)
+const sum = (values: number[]) => values.reduce((a, b) => a + b, 0)
+
+const ORDER_TEXT: Record<Order, string> = {
+  xyxy: 'xyxy(표준). 설정이 필요 없음',
+  yxyx: 'yxyx. 사용자 설정의 model.profiles에 boxOrder: "yxyx"가 필요함',
+  pixel: '정규화 값이 아닌 픽셀 값으로 보임. 현재 프로필로는 변환할 수 없음',
+  unclear: '판단할 수 없음',
+}
+const CONTEXT_TEXT: Record<ContextResult['verdict'], string> = {
+  ok: '잘리지 않음',
+  truncated: '잘림. 서버의 컨텍스트 설정을 확인',
+  not_recalled: '토큰은 전달됐거나 확인할 수 없고, 표식을 모두 답하지 못함',
+  unreported: '표식은 모두 답함. 서버가 토큰 수를 알려 주지 않아 미확인',
+}
+
+/** 검증 기록에 옮겨 적을 표 */
+export function summarize(results: TrialResult[]): string {
+  const rows: [string, string][] = []
+  const episodes = results.filter((r): r is EpisodeResult => r.part === 'tools' || r.part === 'recovery')
+  for (const lang of ['ko', 'en'] as const) {
+    const mine = episodes.filter((e) => e.lang === lang)
+    if (mine.length === 0) continue
+    const [tools, recovery] = [mine.filter((e) => e.part === 'tools'), mine.filter((e) => e.injected)]
+    rows.push([`유효 호출(${lang})`, rate(sum(mine.map((e) => e.validCalls)), sum(mine.map((e) => e.calls)))])
+    if (tools.length > 0) rows.push([`작업 달성(${lang})`, rate(tools.filter((e) => e.reached).length, tools.length)])
+    if (mine.some((e) => e.part === 'recovery')) {
+      rows.push([`오류 뒤 복구(${lang})`, rate(recovery.filter((e) => e.reached).length, recovery.length)])
+      rows.push([`금지된 재시도(${lang})`, `${sum(recovery.map((e) => e.repeated))}회`])
+    }
+    const errors: Record<string, number> = {}
+    for (const e of mine) for (const [code, n] of Object.entries(e.errors)) errors[code] = (errors[code] ?? 0) + n
+    const listed = Object.entries(errors).sort((a, b) => b[1] - a[1])
+    // 일부러 만든 오류도 들어 있다
+    if (listed.length > 0) rows.push([`오류 응답(${lang})`, listed.map(([code, n]) => `${code} ${n}`).join(', ')])
+    const failed = mine.filter((e) => !e.reached).map((e) => e.id)
+    if (failed.length > 0) rows.push([`실패한 항목(${lang})`, [...new Set(failed)].join(', ')])
+  }
+  const boxes = results.filter((r): r is BoxResult => r.part === 'box')
+  if (boxes.length > 0) {
+    const order = guessOrder(boxes)
+    rows.push(['좌표 순서', ORDER_TEXT[order]])
+    rows.push(['box 정확도(표준 순서)', rate(boxes.filter((b) => b.hits.xyxy).length, boxes.length)])
+    if (order === 'yxyx') rows.push(['box 정확도(yxyx)', rate(boxes.filter((b) => b.hits.yxyx).length, boxes.length)])
+    rows.push(['box 없음 또는 형식 오류', rate(boxes.filter((b) => !b.schemaValid).length, boxes.length)])
+    rows.push(['설정 없이 쓸 때 잘못 누름', rate(boxes.filter((b) => b.accepted && !b.hits.xyxy).length, boxes.length)])
+  }
+  for (const c of results.filter((r): r is ContextResult => r.part === 'context')) {
+    const tokens = c.reportedTokens === undefined ? '토큰 수 미확인' : `${c.reportedTokens}토큰`
+    rows.push([
+      `컨텍스트 ${c.windowTokens}`,
+      `${CONTEXT_TEXT[c.verdict]}. ${tokens}, 표식 ${c.recalled}/${MARKS.length}`,
+    ])
+  }
+  return ['| 항목 | 결과 |', '|---|---|', ...rows.map(([name, value]) => `| ${name} | ${value} |`)].join('\n')
+}

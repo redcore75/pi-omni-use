@@ -7,3 +7,6 @@ node_modules/
 .pi/
 
 .DS_Store
+
+# 모델 시험 결과. 필요한 수치만 검증 기록에 옮긴다
+trial-results/

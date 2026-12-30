@@ -1,0 +1,95 @@
+[
+  {
+    "file": "editor.png",
+    "width": 1024,
+    "height": 640,
+    "title": "제목 없음 - 편집기",
+    "items": [
+      { "id": "save", "kind": "button", "text": "저장", "rect": [24, 52, 72, 32] },
+      { "id": "save-as", "kind": "button", "text": "다른 이름으로 저장", "rect": [104, 52, 160, 32] },
+      { "id": "print", "kind": "button", "text": "인쇄", "rect": [272, 52, 72, 32] },
+      { "id": "body", "kind": "field", "text": "회의 준비 목록", "rect": [24, 100, 976, 460] },
+      { "id": "status", "kind": "label", "text": "1줄, 8글자", "rect": [24, 592, 200, 28] },
+      { "id": "zoom", "kind": "button", "text": "100%", "rect": [936, 594, 64, 24] }
+    ],
+    "targets": [
+      { "id": "save", "ask": "'저장' 버튼을 누르세요" },
+      { "id": "save-as", "ask": "'다른 이름으로 저장' 버튼을 누르세요" },
+      { "id": "print", "ask": "'인쇄' 버튼을 누르세요" },
+      { "id": "zoom", "ask": "오른쪽 아래의 확대 비율 '100%' 버튼을 누르세요" }
+    ]
+  },
+  {
+    "file": "settings.png",
+    "width": 1024,
+    "height": 768,
+    "title": "환경 설정",
+    "items": [
+      { "id": "tab-general", "kind": "button", "text": "일반", "rect": [24, 60, 140, 36] },
+      { "id": "tab-view", "kind": "button", "text": "보기", "rect": [24, 104, 140, 36] },
+      { "id": "tab-net", "kind": "button", "text": "네트워크", "rect": [24, 148, 140, 36] },
+      { "id": "l1", "kind": "label", "text": "자동 저장", "rect": [220, 64, 200, 28] },
+      { "id": "c1", "kind": "check", "text": "", "rect": [700, 68, 20, 20] },
+      { "id": "l2", "kind": "label", "text": "맞춤법 검사", "rect": [220, 124, 200, 28] },
+      { "id": "c2", "kind": "check", "text": "", "rect": [700, 128, 20, 20] },
+      { "id": "l3", "kind": "label", "text": "사용자 이름", "rect": [220, 184, 200, 28] },
+      { "id": "name", "kind": "field", "text": "", "rect": [700, 180, 280, 36] },
+      { "id": "cancel", "kind": "button", "text": "취소", "rect": [784, 708, 96, 36] },
+      { "id": "ok", "kind": "button", "text": "확인", "rect": [892, 708, 96, 36] }
+    ],
+    "targets": [
+      { "id": "tab-net", "ask": "왼쪽 목록에서 '네트워크'를 누르세요" },
+      { "id": "c2", "ask": "'맞춤법 검사'의 체크 상자를 누르세요" },
+      { "id": "name", "ask": "'사용자 이름' 입력란을 누르세요" },
+      { "id": "ok", "ask": "'확인' 버튼을 누르세요" }
+    ]
+  },
+  {
+    "file": "list.png",
+    "width": 700,
+    "height": 1000,
+    "title": "주문 목록",
+    "items": [
+      { "id": "search", "kind": "field", "text": "검색", "rect": [20, 52, 540, 34] },
+      { "id": "find", "kind": "button", "text": "찾기", "rect": [572, 52, 108, 34] },
+      { "id": "n1", "kind": "label", "text": "A-1001  김치 3kg", "rect": [20, 140, 380, 28] },
+      { "id": "d1", "kind": "button", "text": "상세", "rect": [600, 140, 80, 28] },
+      { "id": "n2", "kind": "label", "text": "A-1002  사과 5kg", "rect": [20, 200, 380, 28] },
+      { "id": "d2", "kind": "button", "text": "상세", "rect": [600, 200, 80, 28] },
+      { "id": "n3", "kind": "label", "text": "A-1003  쌀 10kg", "rect": [20, 260, 380, 28] },
+      { "id": "d3", "kind": "button", "text": "상세", "rect": [600, 260, 80, 28] },
+      { "id": "n4", "kind": "label", "text": "A-1004  귤 2kg", "rect": [20, 320, 380, 28] },
+      { "id": "d4", "kind": "button", "text": "상세", "rect": [600, 320, 80, 28] },
+      { "id": "prev", "kind": "button", "text": "이전", "rect": [260, 940, 80, 32] },
+      { "id": "next", "kind": "button", "text": "다음", "rect": [360, 940, 80, 32] }
+    ],
+    "targets": [
+      { "id": "find", "ask": "'찾기' 버튼을 누르세요" },
+      { "id": "d3", "ask": "'A-1003 쌀 10kg' 줄의 '상세' 버튼을 누르세요" },
+      { "id": "d1", "ask": "'A-1001 김치 3kg' 줄의 '상세' 버튼을 누르세요" },
+      { "id": "next", "ask": "아래쪽 '다음' 버튼을 누르세요" }
+    ]
+  },
+  {
+    "file": "dialog.png",
+    "width": 1024,
+    "height": 576,
+    "title": "사진 보기",
+    "items": [
+      { "id": "open", "kind": "button", "text": "열기", "rect": [16, 44, 64, 28] },
+      { "id": "rotate", "kind": "button", "text": "회전", "rect": [88, 44, 64, 28] },
+      { "id": "modal", "kind": "panel", "text": "", "rect": [320, 190, 400, 200] },
+      { "id": "q", "kind": "label", "text": "바뀐 내용을 저장할까요?", "rect": [344, 236, 340, 32] },
+      { "id": "close", "kind": "button", "text": "X", "rect": [690, 196, 24, 24] },
+      { "id": "yes", "kind": "button", "text": "예", "rect": [440, 336, 80, 32] },
+      { "id": "no", "kind": "button", "text": "아니요", "rect": [528, 336, 80, 32] },
+      { "id": "back", "kind": "button", "text": "취소", "rect": [616, 336, 80, 32] }
+    ],
+    "targets": [
+      { "id": "no", "ask": "대화 상자에서 '아니요'를 누르세요" },
+      { "id": "close", "ask": "대화 상자의 오른쪽 위 닫기(X) 버튼을 누르세요" },
+      { "id": "back", "ask": "대화 상자에서 '취소'를 누르세요" },
+      { "id": "rotate", "ask": "위쪽 도구 모음의 '회전'을 누르세요" }
+    ]
+  }
+]
