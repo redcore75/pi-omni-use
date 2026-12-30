@@ -1,6 +1,6 @@
 # pi-omni-use 작업 지침
 
-Pi 에이전트가 Windows, macOS, X11 데스크톱 앱을 관측하고 조작하게 하는 Extension이다. 현재는 설계 단계이며 제품 코드가 없다.
+Pi 에이전트가 Windows, macOS, X11 데스크톱 앱을 관측하고 조작하게 하는 Extension이다. 현재는 A단계이며 제품 기능은 아직 없다.
 
 ## 착수
 
@@ -55,6 +55,6 @@ Pi 에이전트가 Windows, macOS, X11 데스크톱 앱을 관측하고 조작�
 
 ## 완료 확인
 
-1. 변경한 범위의 테스트를 실행한다. `package.json`이 생기기 전에는 `node scripts/check-docs.mjs`만 있다.
+1. 변경한 범위의 테스트를 실행한다. 끝에 `npm run check`를 한 번 실행한다. 문서만 바꿨으면 `node scripts/check-docs.mjs`로 충분하다.
 2. 영향받는 문서와 요구사항 상태를 같은 작업에서 고친다.
 3. 실제로 실행한 명령과 결과를 리포트에 적는다. 실행하지 않은 OS와 모델은 `미실행`으로 적는다.

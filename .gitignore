@@ -1,0 +1,9 @@
+node_modules/
+*.tgz
+*.log
+
+# 비밀값과 로컬 상태. 캡처와 보고서가 들어갈 수 있다
+.env*
+.pi/
+
+.DS_Store

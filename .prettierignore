@@ -1,0 +1,3 @@
+# 문서 표와 줄바꿈은 check-docs.mjs로만 검사한다
+*.md
+package-lock.json

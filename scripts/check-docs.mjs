@@ -89,7 +89,9 @@ for (const [prefix, source] of [
   ['DEC', '01_planning/02_결정사항.md'],
 ]) {
   const pattern = prefix === 'REQ' ? 'REQ-[A-Z]{3}-\\d{3}' : 'DEC-\\d{3}'
-  const rows = [...parsed.get(join(docs, source)).text.matchAll(new RegExp(`^\\| (${pattern}) \\|`, 'gm'))].map((m) => m[1])
+  const rows = [...parsed.get(join(docs, source)).text.matchAll(new RegExp(`^\\| (${pattern}) \\|`, 'gm'))].map(
+    (m) => m[1],
+  )
   const known = new Set(rows)
   if (known.size !== rows.length) errors.push(`${source}: 중복된 ${prefix} 식별자`)
   for (const [path, doc] of parsed) {
