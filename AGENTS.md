@@ -4,7 +4,7 @@ Pi 에이전트가 Windows, macOS, X11 데스크톱 앱을 관측하고 조작�
 
 ## 착수
 
-1. [로드맵](document/01_planning/03_로드맵.md)에서 작업 ID와 완료 조건을 확인한다.
+1. [진행 현황](document/01_planning/05_진행_현황.md)에서 현재 위치를, [로드맵](document/01_planning/03_로드맵.md)에서 작업 ID와 완료 조건을 확인한다.
 2. [요구사항](document/02_requirement/02_요구사항_리스트.md)과 [결정사항](document/01_planning/02_결정사항.md)에서 관련 ID를 확인한다. `가정`과 `미결정`에 의존하면 플랜에 적는다.
 3. [기록 기준](document/00_history/README.md#2-기록-기준)에 해당하면 변경 전에 플랜을 쓴다.
 
