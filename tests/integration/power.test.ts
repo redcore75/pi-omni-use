@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { keepAwakeWith, osKeepAwake } from '../../src/adapters/power.ts'
+import { caffeinateWith, holdsAssertions, keepAwakeWith, osKeepAwake } from '../../src/adapters/power.ts'
 
 const node = (code: string, startMs = 5000) => keepAwakeWith(process.execPath, ['-e', code], startMs)
 
@@ -16,12 +16,33 @@ test('T31 보조 프로그램이 준비됐다고 할 때만 막은 것으로 본
 })
 
 test('T31 지원하지 않는 OS에서는 없다', () => {
-  assert.equal(osKeepAwake('darwin', {}), undefined)
   assert.equal(osKeepAwake('linux', {}), undefined)
 })
 
-test('T31 실제 Windows에서 켜고 푼다', { skip: process.platform !== 'win32' && 'Windows 전용' }, async () => {
-  const result = await osKeepAwake('win32', process.env)!()
+const real = process.platform === 'win32' || process.platform === 'darwin'
+test('T31 이 PC에서 실제로 켜고 푼다', { skip: !real && 'Windows와 macOS 전용' }, async () => {
+  const result = await osKeepAwake(process.platform, process.env)!()
   assert.ok(result.held)
   await result.hold.release()
+})
+
+const assertions = (pid: number, ...kinds: string[]) =>
+  kinds
+    .map((kind) => `   pid ${pid}(caffeinate): [0x1] 00:00:01 ${kind} named: "caffeinate command-line tool"`)
+    .join('\n')
+const BOTH = ['PreventUserIdleSystemSleep', 'PreventUserIdleDisplaySleep']
+
+test('T31 macOS는 이 프로세스가 절전과 화면 꺼짐을 모두 막을 때만 막은 것으로 본다', async () => {
+  assert.equal(holdsAssertions(assertions(12, ...BOTH), 12), true)
+  assert.equal(holdsAssertions(assertions(12, BOTH[0]!), 12), false)
+  assert.equal(holdsAssertions(assertions(123, ...BOTH), 12), false)
+
+  const stay = ['-e', 'setInterval(() => {}, 1000)']
+  const all = Array.from({ length: 70_000 }, (_, pid) => assertions(pid, ...BOTH)).join('\n')
+  const good = await caffeinateWith(process.execPath, stay, async () => all)()
+  assert.ok(good.held)
+  await good.hold.release()
+  assert.equal((await caffeinateWith(process.execPath, stay, async () => '', 300)()).held, false)
+  assert.equal((await caffeinateWith(process.execPath, ['-e', ''], async () => '')()).held, false)
+  assert.equal((await caffeinateWith('없는 프로그램', [], async () => all)()).held, false)
 })

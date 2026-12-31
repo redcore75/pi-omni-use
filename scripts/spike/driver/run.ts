@@ -26,6 +26,8 @@ import { osExtras } from '../../../src/adapters/os-extras.ts'
 import { CuError } from '../../../src/core/errors.ts'
 import type { TargetConfig } from '../../../src/schemas/config.ts'
 import { CHECKS, type Finding, runChecks, summarize, TARGET, type Trial, trialWindow } from './checks.ts'
+import type { IndicatorProcess } from '../../../src/adapters/indicator.ts'
+import { MacIndicator } from '../../../src/adapters/macos-indicator.ts'
 import { Indicator } from '../../../src/adapters/windows-indicator.ts'
 import { BUNDLE_ID, LAYOUT, POWERSHELL, type TrialState, TrialWindow, WindowClosed, WM_CLASS } from './window.ts'
 
@@ -165,7 +167,7 @@ async function trial(
       child.stdin?.end(stdin)
     })
   let window: TrialWindow | undefined
-  let indicator: Indicator | undefined
+  let indicator: IndicatorProcess | undefined
   try {
     if (MAC && (await driver.capabilities(query)).problem === 'permission') return refuse(PERMISSION)
     // 이 프로세스가 갑자기 끝나면 시험 창이 스스로 닫힌다
@@ -173,8 +175,12 @@ async function trial(
     signal.addEventListener('abort', () => void window?.close(), { once: true })
     const state = await window.state()
     if (!state.visible) throw new Error('시험 창이 화면에 나타나지 않았습니다.')
-    if (WINDOWS) {
-      indicator = await Indicator.start({ pid: state.pid })
+    if (WINDOWS || MAC) {
+      if (WINDOWS) indicator = await Indicator.start({ pid: state.pid })
+      else {
+        const [shown] = await driver.listWindows(TARGET, query)
+        if (shown) indicator = await MacIndicator.start(shown.id.replace(/^w-/, ''))
+      }
       if (!indicator) console.log('빨간 테두리와 커서를 표시하지 못했습니다. 시험은 계속합니다.')
     }
     const t: Trial = {

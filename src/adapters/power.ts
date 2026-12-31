@@ -1,17 +1,16 @@
-import { type ChildProcess, spawn } from 'node:child_process'
+import { type ChildProcess, execFile, spawn } from 'node:child_process'
 import { once } from 'node:events'
 import type { Socket } from 'node:net'
 import { join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 import type { PowerGuard } from '../core/ports.ts'
+import { hasEnded } from './indicator.ts'
 
 export type KeepAwake = PowerGuard['keepAwake']
 
 const START_MS = 10_000
 const STOP_MS = 2_000
-
-const ended = (child: ChildProcess) => child.exitCode !== null || child.signalCode !== null
 
 /** 보조 프로세스가 떠 있는 동안만 막는다. 스크립트와 인수는 고정이다(DEC-215) */
 export function keepAwakeWith(command: string, args: string[], startMs = START_MS): KeepAwake {
@@ -37,19 +36,63 @@ export function keepAwakeWith(command: string, args: string[], startMs = START_M
       held: true,
       hold: {
         release: async () => {
-          if (ended(child)) return
+          if (hasEnded(child)) return
           child.ref()
           child.stdin.end()
           await Promise.race([once(child, 'exit'), sleep(STOP_MS, undefined, { ref: false })])
-          if (!ended(child)) child.kill()
+          if (!hasEnded(child)) child.kill()
         },
       },
     }
   }
 }
 
-/** 지원하지 않는 OS에서는 undefined. macOS와 X11은 아직 만들지 않았다 */
+/** pmset -g assertions의 출력에서 이 프로세스가 절전과 화면 꺼짐을 모두 막고 있는지 본다 */
+export function holdsAssertions(text: string, pid: number): boolean {
+  const own = text.split('\n').filter((line) => line.includes(`pid ${pid}(`))
+  return ['PreventUserIdleSystemSleep', 'PreventUserIdleDisplaySleep'].every((kind) =>
+    own.some((l) => l.includes(kind)),
+  )
+}
+
+function readAssertions(): Promise<string> {
+  return new Promise((resolve) => {
+    execFile('/usr/bin/pmset', ['-g', 'assertions'], { timeout: STOP_MS }, (error, stdout) =>
+      resolve(error ? '' : stdout),
+    )
+  })
+}
+
+/** 막는 프로그램은 준비됐다고 알려 주지 않으므로 OS에 물어 확인한다 */
+export function caffeinateWith(
+  command: string,
+  args: string[],
+  assertions: () => Promise<string>,
+  startMs = START_MS,
+): KeepAwake {
+  return async () => {
+    const child: ChildProcess = spawn(command, args, { shell: false, stdio: 'ignore' })
+    let broken = false
+    child.once('error', () => (broken = true))
+    const until = Date.now() + startMs
+    while (!broken && !hasEnded(child) && Date.now() < until) {
+      if (child.pid !== undefined && holdsAssertions(await assertions(), child.pid)) {
+        child.unref()
+        return { held: true, hold: { release: async () => void child.kill() } }
+      }
+      await sleep(100)
+    }
+    child.kill()
+    return { held: false, reason: 'macOS에서 절전 방지가 켜진 것을 확인하지 못했습니다.' }
+  }
+}
+
+/** 지원하지 않는 OS에서는 undefined. X11은 아직 만들지 않았다 */
 export function osKeepAwake(platform: NodeJS.Platform, env: NodeJS.ProcessEnv): KeepAwake | undefined {
+  if (platform === 'darwin') {
+    // -d 화면 꺼짐, -i 절전. -w는 Pi가 어떻게 끝나든 함께 끝나게 한다
+    return caffeinateWith('/usr/bin/caffeinate', ['-d', '-i', '-w', String(process.pid)], readAssertions)
+  }
   if (platform !== 'win32') return undefined
   return keepAwakeWith(join(env.SystemRoot ?? 'C:\\Windows', 'System32\\WindowsPowerShell\\v1.0\\powershell.exe'), [
     ...['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File'],

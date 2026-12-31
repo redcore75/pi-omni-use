@@ -5,9 +5,8 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { type ExtensionAPI, type ExtensionContext, resizeImage } from '@earendil-works/pi-coding-agent'
 import { pngSize, isSensitiveApp } from '../adapters/desktop-local.ts'
 import { AgentDesktopDriver, bundledDriver } from '../adapters/drivers/agent-desktop.ts'
-import { osExtras } from '../adapters/os-extras.ts'
+import { osExtras, osIndicator } from '../adapters/os-extras.ts'
 import { type KeepAwake, osKeepAwake } from '../adapters/power.ts'
-import { WindowsIndicator } from '../adapters/windows-indicator.ts'
 import { Controller } from '../core/controller.ts'
 import type { AwakeHold, Clock, ControlIndicator, DesktopDriver } from '../core/ports.ts'
 import { isEnded, type Run } from '../core/run.ts'
@@ -55,9 +54,8 @@ export class Session {
     this.#pi = pi
     this.#overrides = overrides
     // 모의 드라이버로 실행할 때는 실제 화면에 표시하지 않는다
-    const real = process.platform === 'win32' && !overrides.driver
     const warn = (message: string) => this.#ctx?.ui.notify(message, 'warning')
-    this.#indicator = overrides.indicator ?? (real ? new WindowsIndicator(warn) : undefined)
+    this.#indicator = overrides.indicator ?? (overrides.driver ? undefined : osIndicator(process.platform, warn))
     this.#keepAwake = overrides.keepAwake ?? (overrides.driver ? undefined : osKeepAwake(process.platform, process.env))
     this.appDir = overrides.appDir ?? appDirectory(process.platform, process.env)
   }
@@ -193,7 +191,7 @@ export class Session {
         (await ctx.ui.confirm(
           '실행하는 동안 PC가 잠들지 않게 할까요?',
           [
-            '끝나거나 멈추면 바로 풉니다. Windows 전원 설정은 바꾸지 않습니다.',
+            '끝나거나 멈추면 바로 풉니다. PC의 전원 설정은 바꾸지 않습니다.',
             '화면도 꺼지지 않으므로 자리를 비우면 다른 사람이 볼 수 있습니다.',
             '직접 잠그거나, 덮개를 닫거나, 화면 보호기나 회사 정책으로 잠기는 것은 막지 못합니다.',
             '거부해도 실행은 시작합니다.',
