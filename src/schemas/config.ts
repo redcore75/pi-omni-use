@@ -30,7 +30,7 @@ const ConfigSchema = Type.Object(
     targets: Type.Array(Target),
     context: Type.Object(
       {
-        maxElements: Positive(30),
+        maxElements: Positive(50),
         maxTextBytes: Positive(4096),
         maxImages: Positive(2),
         maxImageLongEdge: Positive(1024),
@@ -79,7 +79,7 @@ export const DEFAULTS: Config = {
   version: 1,
   model: { profiles: {} },
   targets: [],
-  context: { maxElements: 30, maxTextBytes: 4096, maxImages: 1, maxImageLongEdge: 1024 },
+  context: { maxElements: 50, maxTextBytes: 4096, maxImages: 1, maxImageLongEdge: 1024 },
   run: {
     maxMinutes: 60,
     maxActions: 200,

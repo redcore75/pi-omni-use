@@ -40,6 +40,13 @@ async function setup(
   const config = { targets: [{ id: 'app', kind: 'desktop', app: {} }], storage: { minFreeBytes: 1 } }
   writeFileSync(join(appDir, 'config.json'), JSON.stringify(config))
   const driver = new MockDriver()
+  /** 제어 중 표시와 입력의 순서 */
+  const marks: string[] = []
+  const indicator = {
+    show: async (windowId: string) => void marks.push(`show ${windowId}`),
+    hide: async () => void marks.push('hide'),
+  }
+  driver.onAct = () => void marks.push('act')
   const asked: string[] = []
   const notes: string[] = []
   let session: Session | undefined
@@ -48,7 +55,7 @@ async function setup(
     ...(more.tokensPerSecond ? { tokensPerSecond: more.tokensPerSecond } : {}),
     ...(more.settings ? { settings: more.settings } : {}),
     extension: (api) => {
-      session = assemble(api, { appDir, driver })
+      session = assemble(api, { appDir, driver, indicator })
     },
     ui: {
       confirm: async (title) => {
@@ -80,7 +87,7 @@ async function setup(
     await pi.session.prompt(text)
     await settled
   }
-  return { ...pi, appDir, driver, asked, notes, cu: session, command }
+  return { ...pi, appDir, driver, asked, notes, cu: session, command, marks }
 }
 
 test('/cu-start부터 관측, 조작, 사용자 확인까지 실제 Pi에서 끝난다', async (t) => {
@@ -252,3 +259,11 @@ const ONE_PIXEL = Buffer.from(
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==',
   'base64',
 )
+
+test('제어 중 표시는 입력보다 먼저 켜지고 끝나면 꺼진다', async (t) => {
+  const f = await setup(t, [observe(), press('저장'), finish(), fauxAssistantMessage('끝')])
+  await f.command('/cu-start 저장')
+  assert.match(f.marks[0] ?? '', /^show /)
+  assert.ok(f.marks.indexOf('act') > 0)
+  assert.equal(f.marks.at(-1), 'hide')
+})

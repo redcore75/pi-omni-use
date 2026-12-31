@@ -7,7 +7,7 @@ import { type TestContext, test } from 'node:test'
 import { crc32, deflateSync } from 'node:zlib'
 import { CHECKS, type Finding, runChecks, summarize, type Trial } from '../../scripts/spike/driver/checks.ts'
 import { findMarkers } from '../../scripts/spike/driver/png.ts'
-import { Indicator } from '../../scripts/spike/driver/indicator.ts'
+import { Indicator } from '../../src/adapters/windows-indicator.ts'
 import {
   type Bench,
   LAYOUT,
@@ -392,8 +392,10 @@ test(
   '제어 중 표시를 화면과 커서를 바꾸지 않고 준비하고 끝낸다',
   { skip: process.platform !== 'win32' && 'Windows 전용' },
   async () => {
-    const indicator = await Indicator.start(process.pid, { hidden: true })
+    const indicator = await Indicator.start({ pid: process.pid }, { hidden: true })
     assert.ok(indicator)
+    indicator.follow('0')
+    assert.equal(indicator.ended, false)
     assert.equal(await indicator.stop(), true)
   },
 )

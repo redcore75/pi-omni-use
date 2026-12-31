@@ -40,6 +40,8 @@ export interface ControllerDeps {
   loadImage(capture: Capture, maxLongEdge: number): Promise<{ data: string; mimeType: string } | undefined>
   /** 상태가 바뀔 때마다 부른다. 끝났으면 도구 구성을 되돌린다 */
   onState(run: Run): void
+  /** 볼 창을 정할 때마다 부른다. 끝난 뒤에 화면을 읽고 조작한다 */
+  onWindow?(windowId: string): Promise<void>
 }
 
 export interface StartInput {
@@ -361,6 +363,7 @@ export class Controller {
     const windows = await this.#query(() => driver.listWindows(run.targetId, { deadlineMs: QUERY_MS }))
     const window = pickWindow(windows, this.#mustTracker().latest?.window)
     if (!window) throw new CuError('TARGET_NOT_READY')
+    await this.#d.onWindow?.(window.id)
     const tree = await this.#query(() => driver.getTree(window.id, { deadlineMs: QUERY_MS }))
     const usable = tree.nodes.some((n) => n.visible)
     let transform: ImageTransform | undefined

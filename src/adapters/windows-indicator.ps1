@@ -1,9 +1,12 @@
-# Shows that the driver trial is in control: a red frame around the test window and a red mouse cursor.
+# Shows which window is being controlled: a red frame around it and a red mouse cursor.
 # ASCII only: Windows PowerShell 5.1 misreads UTF-8 scripts without BOM.
 # Prints "ready" and keeps running until stdin closes, which also happens when the parent dies.
+# Each line on stdin is the handle of the window to follow from then on.
 param(
-  # Process that owns the test window.
+  # Process whose main window is followed first.
   [int]$Id,
+  # Handle of the window followed first, instead of Id.
+  [long]$Window,
   # Only puts the user's own cursors back.
   [switch]$Restore,
   # Prepares everything but shows nothing and keeps the cursors. Used by automated tests.
@@ -46,24 +49,28 @@ public class Frame : Form {
   protected override void OnHandleCreated(EventArgs e) {
     base.OnHandleCreated(e);
     SetLayeredWindowAttributes(Handle, 0, 255, 2);
-    // Keeps the frame out of the captures the trial compares (Windows 10 2004 and later).
+    // Keeps the frame out of captures (Windows 10 2004 and later).
     SetWindowDisplayAffinity(Handle, 0x11);
   }
 
-  // Runs a real message loop. The driver asks every window on screen, so a slow answer here slows the trial down.
+  // Runs a real message loop. The driver asks every window on screen, so a slow answer here slows it down.
   public void Run(IntPtr target) {
     using (System.Windows.Forms.Timer timer = new System.Windows.Forms.Timer()) {
       timer.Interval = 50;
       timer.Tick += delegate {
         if (ParentLink.Gone) Application.Exit();
-        else if (target != IntPtr.Zero) Follow(target);
+        else {
+          IntPtr next = new IntPtr(ParentLink.Target);
+          if (next != IntPtr.Zero) target = next;
+          if (target != IntPtr.Zero) Follow(target);
+        }
       };
       timer.Start();
       Application.Run();
     }
   }
 
-  // The frame stays outside the visible edge, so it never covers what the trial looks at or clicks.
+  // The frame stays outside the visible edge, so it never covers what is looked at or clicked.
   public void Follow(IntPtr target) {
     RECT r;
     if (!IsWindowVisible(target) || IsIconic(target) || DwmGetWindowAttribute(target, 9, out r, 16) != 0) {
@@ -136,9 +143,15 @@ public static class RedCursor {
 
 public static class ParentLink {
   public static volatile bool Gone;
+  static long target;
+  public static long Target { get { return Interlocked.Read(ref target); } }
   public static void Watch() {
     Thread thread = new Thread(delegate() {
-      try { while (Console.OpenStandardInput().ReadByte() >= 0) { } } catch { }
+      try {
+        string line;
+        long handle;
+        while ((line = Console.In.ReadLine()) != null) if (long.TryParse(line, out handle)) Interlocked.Exchange(ref target, handle);
+      } catch { }
       Gone = true;
     });
     thread.IsBackground = true;
@@ -161,7 +174,7 @@ $frame = New-Object Frame
 $cursor = [RedCursor]::Create()
 $target = [IntPtr]::Zero
 if (-not $Hidden) {
-  $target = (Get-Process -Id $Id).MainWindowHandle
+  $target = if ($Window) { [IntPtr]$Window } else { (Get-Process -Id $Id).MainWindowHandle }
   if ($target -eq [IntPtr]::Zero) { throw 'no window' }
 }
 $restored = $true

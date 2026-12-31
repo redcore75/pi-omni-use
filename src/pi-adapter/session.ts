@@ -6,8 +6,9 @@ import { type ExtensionAPI, type ExtensionContext, resizeImage } from '@earendil
 import { pngSize, isSensitiveApp } from '../adapters/desktop-local.ts'
 import { AgentDesktopDriver, bundledDriver } from '../adapters/drivers/agent-desktop.ts'
 import { osExtras } from '../adapters/os-extras.ts'
+import { WindowsIndicator } from '../adapters/windows-indicator.ts'
 import { Controller } from '../core/controller.ts'
-import type { Clock, DesktopDriver } from '../core/ports.ts'
+import type { Clock, ControlIndicator, DesktopDriver } from '../core/ports.ts'
 import { isEnded, type Run } from '../core/run.ts'
 import { type Config, loadConfig, type TargetConfig } from '../schemas/config.ts'
 import { appDirectory, dataDirProblem, freeBytes, makePrivate } from '../store/paths.ts'
@@ -21,6 +22,7 @@ const HEARTBEAT_MS = 10_000
 export interface Overrides {
   appDir?: string
   driver?: DesktopDriver
+  indicator?: ControlIndicator
 }
 
 const systemClock: Clock = {
@@ -37,6 +39,7 @@ export class Session {
   config: Config | undefined
   readonly #pi: ExtensionAPI
   readonly #overrides: Overrides
+  readonly #indicator: ControlIndicator | undefined
   #store: SqliteStore | undefined
   #previousTools: string[] | undefined
   #ctx: ExtensionContext | undefined
@@ -45,6 +48,10 @@ export class Session {
   constructor(pi: ExtensionAPI, overrides: Overrides) {
     this.#pi = pi
     this.#overrides = overrides
+    // 모의 드라이버로 실행할 때는 실제 화면에 표시하지 않는다
+    const real = process.platform === 'win32' && !overrides.driver
+    const warn = (message: string) => this.#ctx?.ui.notify(message, 'warning')
+    this.#indicator = overrides.indicator ?? (real ? new WindowsIndicator(warn) : undefined)
     this.appDir = overrides.appDir ?? appDirectory(process.platform, process.env)
   }
 
@@ -152,6 +159,11 @@ export class Session {
         }
       },
       onState: (run) => this.#onState(run),
+      onWindow: async (windowId) => {
+        if (this.controller?.run?.state === 'RUNNING') await this.#indicator?.show(windowId)
+        // 켜는 동안 멈췄으면 남기지 않는다
+        if (this.#isStopped()) await this.#indicator?.hide()
+      },
     })
     return { controller: this.controller, config, dataRoot, configHash: hash(JSON.stringify(config)) }
   }
@@ -163,15 +175,22 @@ export class Session {
     return work(this.controller)
   }
 
-  close(): void {
+  async close(): Promise<void> {
     this.controller?.pause('session_closed')
     clearInterval(this.#timer)
     this.#store?.close()
     this.#store = undefined
     this.controller = undefined
+    await this.#indicator?.hide()
+  }
+
+  #isStopped(): boolean {
+    const state = this.controller?.run?.state
+    return state === undefined || state === 'PAUSED' || isEnded(state)
   }
 
   #onState(run: Run): void {
+    if (run.state === 'PAUSED' || isEnded(run.state)) void this.#indicator?.hide()
     this.#ctx?.ui.setStatus('cu', isEnded(run.state) ? undefined : `CU ${run.state}`)
     const notice = run.state === 'PAUSED' ? pauseNotice(run.stateReason, process.platform) : undefined
     if (notice) this.#ctx?.ui.notify(`실행을 멈췄습니다. ${notice}\n이어서 하려면 /cu-resume ${run.runId}`, 'warning')

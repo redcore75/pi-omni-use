@@ -1,4 +1,4 @@
-import { diff, type Element, needsFull } from './context/delta-snapshot.ts'
+import { type Element, needsFull, prioritize, same } from './context/delta-snapshot.ts'
 import type { ImageTransform } from './coordinates.ts'
 import { CuError } from './errors.ts'
 import type { Tree, TreeNode, WindowInfo } from './ports.ts'
@@ -40,8 +40,11 @@ const bytes = (value: unknown) => new TextEncoder().encode(JSON.stringify(value)
 /** 한 대상의 관측을 이어서 관리한다. 같은 요소는 관측이 바뀌어도 같은 ID를 유지해야 변경분을 만들 수 있다. */
 export class ObservationTracker {
   #latest: Observation | undefined
-  #shown: Element[] = []
-  #shownTexts: string[] = []
+  /** 모델이 ID를 알고 있는 요소 */
+  #told = new Set<string>()
+  /** 직전에 보낸 화면의 모든 요소. 보내지 못한 요소의 변화도 알아내는 데 쓴다 */
+  #last: Map<string, Element> | undefined
+  #lastTexts: string[] = []
   #ids = new Map<string, string>()
   #nextId = 1
   #revision = 0
@@ -108,7 +111,7 @@ export class ObservationTracker {
     return this.#latest
   }
 
-  /** 모델에 보낼 결과. 제한을 넘으면 앞에서부터 담고 truncated를 표시한다. */
+  /** 모델에 보낼 결과. 제한을 넘으면 중요한 것부터 담고 truncated를 표시한다. */
   render(observation: Observation, query?: string): Record<string, unknown> {
     const head = {
       observationId: observation.id,
@@ -129,35 +132,81 @@ export class ObservationTracker {
       return { ...head, query, elements: items, ...texts, truncated }
     }
 
-    const texts = this.#fitTexts(observation.texts)
-    const full = this.#fit({ ...head, ...texts }, 'elements', observation.elements, this.#limits.maxBytes)
-    const wasVisible = this.#baseVisible
-    const before = this.#shown
-    const oldTexts = new Set(this.#shownTexts)
-    this.#shown = full.items
-    this.#shownTexts = observation.texts
+    const { elements } = observation
+    const last = this.#last
+    const fresh = new Set(last ? elements.filter((e) => !same(last.get(e.id), e)).map((e) => e.id) : [])
+    const oldTexts = this.#lastTexts
+    this.#last = new Map(elements.map((e) => [e.id, e]))
+    this.#lastTexts = observation.texts
+    const canDelta = !needsFull({
+      baseVisible: this.#baseVisible,
+      deltasSinceFull: this.#deltas,
+      maxDeltas: this.#limits.maxDeltas,
+    })
     this.#baseVisible = true
-    if (!needsFull({ baseVisible: wasVisible, deltasSinceFull: this.#deltas, maxDeltas: this.#limits.maxDeltas })) {
-      const changed = diff(before, full.items)
-      const now = new Set(observation.texts)
-      const added = this.#fitTexts(observation.texts.filter((t) => !oldTexts.has(t)))
-      const gone = this.#fitTexts([...oldTexts].filter((t) => !now.has(t))).texts
-      const same = changed.changes.length + changed.removed.length === 0 && !added.texts && !gone
-      const delta = {
-        ...head,
-        ...changed,
-        ...added,
-        ...(gone ? { removedTexts: gone } : {}),
-        ...(same ? { note: SAME_ELEMENTS } : {}),
-        truncated: full.truncated,
-      }
-      if (bytes(delta) <= this.#limits.maxDeltaBytes) {
-        this.#deltas++
-        return delta
-      }
+    if (canDelta) {
+      const delta = this.#delta(head, observation, fresh, { elements: last, texts: oldTexts })
+      if (delta) return delta
     }
+
+    const texts = this.#fitTexts(observation.texts)
+    const chosen = this.#fit({ ...head, ...texts }, 'elements', prioritize(elements, fresh), this.#limits.maxBytes)
+    this.#told = new Set(chosen.items.map((e) => e.id))
     this.#deltas = 0
-    return { ...head, elements: full.items, ...texts, truncated: full.truncated }
+    // 화면에 있는 순서가 뜻을 가지므로 고른 뒤에는 원래 순서로 보낸다
+    const items = elements.filter((e) => this.#told.has(e.id))
+    return { ...head, elements: items, ...texts, truncated: chosen.truncated }
+  }
+
+  /** 모델에 알려 준 요소를 기준으로 달라진 것만 만든다. 제한을 넘으면 없다 */
+  #delta(
+    head: object,
+    { elements, texts }: Observation,
+    fresh: ReadonlySet<string>,
+    old: { elements: ReadonlyMap<string, Element> | undefined; texts: string[] },
+  ): Record<string, unknown> | undefined {
+    const now = new Set(elements.map((e) => e.id))
+    const removed = [...this.#told].filter((id) => !now.has(id))
+    const unknown = elements.filter((e) => !this.#told.has(e.id))
+    // 목록이 걸러지면 남은 항목은 새것이 아니어도 모델은 처음 본다. 없어진 만큼 같은 역할로 채운다
+    const gone = new Map<string, number>()
+    for (const id of removed) {
+      const role = old.elements?.get(id)?.role ?? ''
+      gone.set(role, (gone.get(role) ?? 0) + 1)
+    }
+    const wanted = new Set(fresh)
+    for (const { id, role } of unknown) {
+      const left = gone.get(role) ?? 0
+      if (left === 0 || wanted.has(id)) continue
+      wanted.add(id)
+      gone.set(role, left - 1)
+    }
+    const max = this.#limits.maxElements * this.#scale
+    const room = max - (this.#told.size - removed.length)
+    const count = Math.min(max, Math.max(room, unknown.filter((e) => wanted.has(e.id)).length))
+    const added = new Set(
+      prioritize(unknown, wanted)
+        .slice(0, count)
+        .map((e) => e.id),
+    )
+    const changes = elements.filter((e) => added.has(e.id) || (this.#told.has(e.id) && fresh.has(e.id)))
+    const newTexts = this.#fitTexts(texts.filter((t) => !old.texts.includes(t)))
+    const goneTexts = this.#fitTexts(old.texts.filter((t) => !texts.includes(t))).texts
+    const unchanged = changes.length + removed.length === 0 && !newTexts.texts && !goneTexts
+    const delta = {
+      ...head,
+      changes,
+      removed,
+      ...newTexts,
+      ...(goneTexts ? { removedTexts: goneTexts } : {}),
+      ...(unchanged ? { note: SAME_ELEMENTS } : {}),
+      truncated: unknown.length > added.size,
+    }
+    if (bytes(delta) > this.#limits.maxDeltaBytes) return undefined
+    for (const id of removed) this.#told.delete(id)
+    for (const id of added) this.#told.add(id)
+    this.#deltas++
+    return delta
   }
 
   #fitTexts(all: string[]): { texts?: string[] } {

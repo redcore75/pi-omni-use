@@ -106,3 +106,10 @@ export interface Clock {
   now(): number
   sleep(ms: number, signal?: AbortSignal): Promise<void>
 }
+
+/** 어느 창을 조작하는지 사용자에게 보인다 */
+export interface ControlIndicator {
+  /** 표시가 뜨거나 표시할 수 없다고 정해지면 끝난다. 예외를 던지지 않는다 */
+  show(windowId: string): Promise<void>
+  hide(): Promise<void>
+}
