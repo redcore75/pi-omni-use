@@ -21,9 +21,10 @@ test('요소를 눌러 화면이 바뀌면 VERIFIED이고 변경분을 돌려준
   assert.equal(f.driver.sent.length, 1)
 })
 
-test('T03 이전 관측 ID나 모르는 요소 ID로는 보내지 않는다', async () => {
+test('T03 화면이 바뀌기 전의 관측 ID나 모르는 요소 ID로는 보내지 않는다', async () => {
   const f = await running()
   const old = await f.look()
+  f.driver.nodes.push(button('새 단추'))
   const now = await f.look()
   assert.equal(
     (await f.act({ action: 'click', observationId: old.id, elementId: old.el('저장') })).error,
@@ -32,6 +33,58 @@ test('T03 이전 관측 ID나 모르는 요소 ID로는 보내지 않는다', as
   f.controller.newTurn()
   assert.equal((await f.act({ action: 'click', observationId: now.id, elementId: 'e999' })).error, 'STALE_OBSERVATION')
   assert.equal(f.driver.sent.length, 0)
+})
+
+test('T03 화면이 줄곧 똑같았으면 앞 관측 ID도 받는다', async () => {
+  const f = await running()
+  const old = await f.look()
+  await f.look()
+  await f.look()
+  const result = await f.act({ action: 'click', observationId: old.id, elementId: old.el('저장') })
+  assert.deepEqual([result.ok, f.driver.sent.length], [true, 1])
+})
+
+const differs: [string, (f: ReturnType<typeof fixture>) => void][] = [
+  ['글자', (f) => (f.driver.texts = ['새 글자'])],
+  ['요소의 자리', (f) => (f.driver.nodes[0]!.bounds = { x: 1, y: 1, width: 9, height: 9, unit: 'pixel' })],
+  ['길어서 잘리는 값의 끝', (f) => (f.driver.nodes[1]!.value = `${'가'.repeat(200)}나`)],
+  ['읽지 못한 부분이 있음', (f) => (f.driver.complete = false)],
+]
+for (const [name, change] of differs) {
+  test(`T03 화면이 조금이라도 다르면 앞 관측 ID를 받지 않는다: ${name}`, async () => {
+    const f = await running()
+    f.driver.nodes[1]!.value = '가'.repeat(201)
+    const old = await f.look()
+    change(f)
+    await f.look()
+    const result = await f.act({ action: 'click', observationId: old.id, elementId: old.el('저장') })
+    assert.deepEqual([result.error, f.driver.sent.length], ['STALE_OBSERVATION', 0])
+  })
+}
+
+test('T03 바뀌었다가 되돌아온 화면, 입력을 보낸 뒤, 좌표에는 앞 관측 ID를 받지 않는다', async () => {
+  const back = await running()
+  const first = await back.look()
+  back.driver.texts = ['잠깐']
+  await back.look()
+  back.driver.texts = []
+  await back.look()
+  const returned = await back.act({ action: 'click', observationId: first.id, elementId: first.el('저장') })
+  assert.equal(returned.error, 'STALE_OBSERVATION')
+
+  const sent = await running()
+  sent.driver.onAct = () => {}
+  const before = await sent.look()
+  await sent.act({ action: 'click', observationId: before.id, elementId: before.el('저장') })
+  sent.controller.newTurn()
+  const again = await sent.act({ action: 'click', observationId: before.id, elementId: before.el('저장') })
+  assert.deepEqual([again.error, sent.driver.sent.length], ['STALE_OBSERVATION', 1])
+
+  const point = await running()
+  const seen = await point.look()
+  await point.look()
+  const byBox = await point.act({ action: 'click', observationId: seen.id, box: [1, 1, 9, 9] })
+  assert.equal(byBox.error, 'STALE_OBSERVATION')
 })
 
 const swapped: [string, string, (f: ReturnType<typeof fixture>) => void][] = [

@@ -21,6 +21,8 @@ export interface Observation {
   texts: string[]
   /** 화면이 같은지 비교하는 값 */
   signature: string
+  /** 이 관측까지 화면이 줄곧 똑같았던 앞 관측의 ID */
+  sameAs: ReadonlySet<string>
   transform?: ImageTransform
 }
 
@@ -35,11 +37,22 @@ const clip = (text: string) => (text.length > MAX_LABEL ? `${text.slice(0, MAX_L
 /** 바뀔 수 있는 값, 좌표, 순번은 신원에 쓰지 않는다 */
 const identity = (node: TreeNode) => JSON.stringify([node.role, node.nativeId ?? '', node.name])
 
+const wholeScreen = (window: WindowInfo, tree: Tree) =>
+  JSON.stringify([
+    [window.id, window.pid, window.title, window.bounds],
+    tree.nodes
+      .filter((n) => n.visible)
+      .map((n) => [n.role, n.nativeId, n.name, n.enabled, n.secure ? undefined : n.value, n.bounds]),
+    tree.texts,
+  ])
+
 const bytes = (value: unknown) => new TextEncoder().encode(JSON.stringify(value)).length
 
 /** 한 대상의 관측을 이어서 관리한다. 같은 요소는 관측이 바뀌어도 같은 ID를 유지해야 변경분을 만들 수 있다. */
 export class ObservationTracker {
   #latest: Observation | undefined
+  /** 마지막 화면 전체. 끝까지 읽지 못했으면 같다고 볼 수 없어 비운다 */
+  #screen: string | undefined
   /** 모델이 ID를 알고 있는 요소 */
   #told = new Set<string>()
   /** 직전에 보낸 화면의 모든 요소. 보내지 못한 요소의 변화도 알아내는 데 쓴다 */
@@ -96,6 +109,11 @@ export class ObservationTracker {
       })
     }
     const texts = (tree.texts ?? []).map(clip)
+    // signature는 길면 자른 이름과 값으로 만들어 뒤쪽이 바뀐 것을 놓친다
+    const screen = tree.complete ? wholeScreen(window, tree) : undefined
+    const previous = this.#latest
+    const sameAs = previous && screen !== undefined && screen === this.#screen ? [...previous.sameAs, previous.id] : []
+    this.#screen = screen
     this.#latest = {
       id: this.#newId(),
       targetId: this.#targetId,
@@ -106,9 +124,15 @@ export class ObservationTracker {
       elements,
       texts,
       signature: JSON.stringify([window.id, window.title, elements, texts]),
+      sameAs: new Set(sameAs),
       ...(transform ? { transform } : {}),
     }
     return this.#latest
+  }
+
+  /** 입력을 보낸 뒤에는 화면이 같아 보여도 앞 관측의 ID를 받지 않는다 */
+  forgetSame(): void {
+    if (this.#latest) this.#latest = { ...this.#latest, sameAs: new Set() }
   }
 
   /** 모델에 보낼 결과. 제한을 넘으면 중요한 것부터 담고 truncated를 표시한다. */

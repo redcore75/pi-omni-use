@@ -196,7 +196,11 @@ function checkArgs(args: ActArgs): void {
 }
 
 function latest(args: ActArgs, observation: Observation | undefined): Observation {
-  if (!observation || observation.id !== args.observationId) throw new CuError('STALE_OBSERVATION')
+  const id = args.observationId ?? ''
+  // 좌표는 모델이 본 이미지가 마지막 관측의 것이어야 한다
+  const byPoint = args.box !== undefined || args.toBox !== undefined
+  const known = observation?.id === id || (!byPoint && observation?.sameAs.has(id))
+  if (!observation || !known) throw new CuError('STALE_OBSERVATION')
   if (args.windowId && args.windowId !== observation.window.id) throw new CuError('STALE_OBSERVATION')
   return observation
 }

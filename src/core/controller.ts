@@ -433,7 +433,11 @@ export class Controller {
       newId,
       approve: (r) =>
         ask('이 조작을 허용할까요?', `창: ${r.window}\n조작: ${r.action}\n영향: ${r.effect}`, r.timeoutMs),
-      observe: async () => (await this.#look(run, 'structure')).observation,
+      observe: async () => {
+        const { observation } = await this.#look(run, 'structure')
+        this.#mustTracker().forgetSame()
+        return observation
+      },
       ...(this.#d.onPoint ? { onPoint: this.#d.onPoint } : {}),
     }
   }
