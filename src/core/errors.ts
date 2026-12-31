@@ -13,7 +13,8 @@ export const NEXT = {
   PHYSICAL_INPUT_REQUIRED: '다른 방법이 없으면 사용자에게 알리고 멈추세요.',
   POLICY_DENIED: '허용된 다른 방법을 고르세요. 우회하지 마세요.',
   APPROVAL_DENIED: '사용자가 거부했습니다. 같은 조작을 반복하지 마세요.',
-  DELIVERY_UNKNOWN: 'cu_observe로 결과를 확인하세요. 같은 조작을 반복하지 마세요.',
+  DELIVERY_UNKNOWN:
+    'cu_observe로 화면을 확인하고, 본 내용을 사용자에게 알린 뒤 멈추세요. 사용자가 확인하기 전에는 다른 조작과 cu_finish도 거부됩니다.',
   USER_TAKEOVER: '사용자가 조작 중입니다. 멈추세요.',
   SESSION_UNAVAILABLE: '화면을 사용할 수 없습니다. 멈추세요.',
   LEASE_LOST: '다른 실행이 입력을 사용 중입니다. 멈추세요.',

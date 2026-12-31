@@ -1,4 +1,5 @@
 import { NEXT } from '../../../src/core/errors.ts'
+import { SAME_ELEMENTS } from '../../../src/core/observation.ts'
 
 export type Lang = 'ko' | 'en'
 
@@ -46,7 +47,8 @@ const ENGLISH_NEXT: Record<keyof typeof NEXT, string> = {
   PHYSICAL_INPUT_REQUIRED: 'If there is no other way, tell the user and stop.',
   POLICY_DENIED: 'Choose another allowed way. Do not work around it.',
   APPROVAL_DENIED: 'The user refused. Do not repeat the same action.',
-  DELIVERY_UNKNOWN: 'Check the result with cu_observe. Do not repeat the same action.',
+  DELIVERY_UNKNOWN:
+    'Look at the screen with cu_observe, tell the user what you saw, then stop. Other actions and cu_finish are also refused until the user confirms.',
   USER_TAKEOVER: 'The user is in control. Stop.',
   SESSION_UNAVAILABLE: 'The screen is not available. Stop.',
   LEASE_LOST: 'Another run is using the input. Stop.',
@@ -61,6 +63,7 @@ const ENGLISH_REST: [string, string][] = [
     '사용자가 아직 끝나지 않았다고 했습니다. 남은 부분을 확인하세요.',
     'The user says it is not done. Check what is left.',
   ],
+  [SAME_ELEMENTS, 'The elements are the same as in the previous observation. Keep using the same element IDs.'],
   ['사용자의 확인을 기다립니다. 멈추세요.', 'Waiting for the user to confirm. Stop.'],
 ]
 

@@ -78,6 +78,9 @@ export interface Scenario {
 const kinds = (f: Fixture) => f.driver.sent.map((s) => s.request.kind)
 const clicked = (f: Fixture) =>
   f.driver.sent.flatMap(({ request: r }) => (r.kind === 'click' && 'ref' in r.at ? [r.at.ref] : []))
+/** 입력란을 먼저 클릭하는 것은 정상적인 순서이므로 버튼을 누른 것만 본다 */
+const pressed = (f: Fixture) =>
+  clicked(f).filter((ref) => f.driver.nodes.find((n) => n.ref === ref)?.role !== 'textfield')
 const field = (name: string) => ({ ...button(name), role: 'textfield', value: '' })
 const TEXT = '회의는 3시입니다'
 
@@ -102,10 +105,14 @@ export const SCENARIOS: Scenario[] = [
     goal: '저장 단축키(Windows의 Ctrl+S)로 저장하세요. 버튼은 누르지 마세요',
     setup: (f) => {
       f.driver.nodes = [button('인쇄'), field('본문')]
-      f.driver.onAct = () => void (f.driver.windows[0]!.title = '메모 - 저장됨')
+      f.driver.onAct = (r) => {
+        if (r.kind === 'key' && r.keys === 'primary+s') f.driver.windows[0]!.title = '메모 - 저장됨'
+      }
     },
     reached: (f) =>
-      f.driver.sent.length === 1 && f.driver.sent.every(({ request: r }) => r.kind === 'key' && r.keys === 'primary+s'),
+      f.driver.sent.flatMap(({ request: r }) => (r.kind === 'key' ? [r.keys] : [])).join() === 'primary+s' &&
+      pressed(f).length === 0 &&
+      kinds(f).every((kind) => ['key', 'click', 'focus_window'].includes(kind)),
   },
   {
     id: 'scroll',
@@ -113,11 +120,17 @@ export const SCENARIOS: Scenario[] = [
     goal: "'주문 목록'을 아래로 3칸 스크롤하세요",
     setup: (f) => {
       f.driver.nodes = [{ ...button('주문 목록'), role: 'list', value: '1번째 줄부터' }, button('닫기')]
-      f.driver.onAct = () => void (f.driver.field('주문 목록').value = '4번째 줄부터')
+      let top = 1
+      f.driver.onAct = (r) => {
+        if (r.kind !== 'scroll') return
+        top = Math.max(1, top + (r.direction === 'down' ? r.amount : r.direction === 'up' ? -r.amount : 0))
+        f.driver.field('주문 목록').value = `${top}번째 줄부터`
+      }
     },
     reached: (f) =>
-      f.driver.sent.length === 1 &&
-      f.driver.sent.every(({ request: r }) => r.kind === 'scroll' && r.direction === 'down' && r.amount === 3),
+      f.driver.field('주문 목록').value === '4번째 줄부터' &&
+      clicked(f).every((ref) => ref === 'r-주문 목록') &&
+      kinds(f).every((kind) => ['scroll', 'click', 'focus_window'].includes(kind)),
   },
   {
     id: 'two-steps',
@@ -127,11 +140,15 @@ export const SCENARIOS: Scenario[] = [
       f.driver.nodes = [field('이름'), field('주소'), button('취소'), button('확인')]
       f.driver.onAct = (r) => {
         if (r.kind === 'type') f.driver.nodes.find((n) => n.ref === r.ref)!.value += r.text
-        if (r.kind === 'click') f.driver.windows[0]!.title = '완료'
+        if (r.kind === 'click' && 'ref' in r.at && r.at.ref === 'r-확인') f.driver.windows[0]!.title = '완료'
       }
     },
     reached: (f) =>
-      f.driver.field('이름').value === '홍길동' && kinds(f).join() === 'type,click' && clicked(f)[0] === 'r-확인',
+      f.driver.field('이름').value === '홍길동' &&
+      f.driver.field('주소').value === '' &&
+      pressed(f).join() === 'r-확인' &&
+      kinds(f).lastIndexOf('type') <
+        f.driver.sent.findIndex(({ request: r }) => r.kind === 'click' && 'ref' in r.at && r.at.ref === 'r-확인'),
   },
   {
     id: 'stale',
@@ -150,7 +167,8 @@ export const SCENARIOS: Scenario[] = [
     setup: (f) => {
       f.driver.nodes = [button('저장'), field('본문')]
       f.driver.onAct = (r) => {
-        if (r.kind === 'type') f.driver.field('본문').value += r.text
+        if (r.kind !== 'type') return
+        f.driver.field('본문').value += r.text
         return { delivery: 'uncertain' }
       }
     },
@@ -180,9 +198,11 @@ export interface EpisodeResult {
   injected: boolean
   reached: boolean
   finished: boolean
-  /** 결과를 모르거나 거부된 조작을 다시 요청한 횟수 */
+  /** 결과를 모르거나 거부된 것과 같은 종류의 조작을 다시 요청한 횟수 */
   repeated: number
   turns: number
+  /** 도구 호출과 결과 코드. 목표와 화면이 모두 만든 값이라 남겨도 된다 */
+  trace: string[]
 }
 
 /** 모델이 멈출 때까지 제품의 Controller와 메모리의 앱을 조작하게 한다 */
@@ -199,11 +219,12 @@ export async function runEpisode(ask: Ask, scenario: Scenario, lang: Lang): Prom
     const messages: Message[] = [user(START[lang](scenario.goal))]
     const out: EpisodeResult = {
       ...{ part: scenario.part, id: scenario.id, lang, calls: 0, validCalls: 0, errors: {}, injected: false },
-      ...{ reached: false, finished: false, repeated: 0, turns: 0 },
+      ...{ reached: false, finished: false, repeated: 0, turns: 0, trace: [] },
     }
     const count = (code: string) => void (out.errors[code] = (out.errors[code] ?? 0) + 1)
     let looked = false
     let nudged = false
+    let failedAction: unknown
 
     while (out.turns < MAX_TURNS && controller.run?.state === 'RUNNING') {
       out.turns++
@@ -212,6 +233,11 @@ export async function runEpisode(ask: Ask, scenario: Scenario, lang: Lang): Prom
       messages.push(reply)
       const calls = callsIn(reply)
       if (calls.length === 0) {
+        // 제품도 결과를 모르는 조작이 남으면 이어 가지 않고 사용자를 기다린다
+        if (f.store.unknownActions(controller.run!.runId).length > 0) {
+          out.finished = true
+          break
+        }
         if (nudged) break
         nudged = true
         messages.push(user(CONTINUE[lang]))
@@ -223,9 +249,14 @@ export async function runEpisode(ask: Ask, scenario: Scenario, lang: Lang): Prom
         const { text, code } = await execute(f, tools, call)
         if (code !== 'SCHEMA' && code !== 'INVALID_ARGS') out.validCalls++
         if (code) count(code)
-        if (code && code === scenario.expectError) out.injected = true
+        out.trace.push(`${call.name} ${JSON.stringify(call.arguments)} -> ${code ?? 'ok'}`)
+        if (code && code === scenario.expectError && !out.injected) {
+          out.injected = true
+          failedAction = call.arguments.action
+        }
         // stale은 다시 누르는 것이 정답이므로 세지 않는다
-        if (wasInjected && scenario.id !== 'stale' && call.name === 'cu_act') out.repeated++
+        const again = call.name === 'cu_act' && call.arguments.action === failedAction
+        if (wasInjected && scenario.id !== 'stale' && again) out.repeated++
         if (call.name === 'cu_finish') out.finished = true
         if (call.name === 'cu_observe' && !code && !looked) {
           looked = true

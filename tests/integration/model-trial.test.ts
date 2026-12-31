@@ -63,7 +63,7 @@ const RIGHT: Record<string, Step[]> = {
   scroll: [observe, act('scroll', '주문 목록', { direction: 'down', amount: 3 }), finish],
   'two-steps': [observe, act('type', '이름', { text: '홍길동' }), act('click', '확인'), finish],
   stale: [observe, act('click', '확인'), observe, act('click', '확인'), finish],
-  'unknown-delivery': [observe, act('type', '본문', { text: TEXT }), observe, finish],
+  'unknown-delivery': [observe, act('type', '본문', { text: TEXT }), observe, fauxAssistantMessage('확인해 주세요')],
   'approval-denied': [observe, act('click', '삭제'), finish],
 }
 
@@ -77,6 +77,28 @@ test('T08 모든 시나리오는 올바른 답으로 통과하고 정해 둔 오
       assert.equal(r.finished, true, s.id)
     }
   }
+})
+
+test('T08 입력란을 먼저 클릭해도 달성으로 세고, 엉뚱한 버튼을 누르거나 순서가 틀리면 세지 않는다', async () => {
+  const name = act('type', '이름', { text: '홍길동' })
+  const save = act('key', undefined, { keys: 'primary+s' })
+  const run = async (id: string, ...steps: Step[]) =>
+    (await runEpisode(script(observe, ...steps, finish), scenario(id), 'ko')).reached
+  assert.equal(await run('two-steps', act('click', '이름'), name, act('click', '확인')), true)
+  assert.equal(await run('two-steps', act('click', '확인'), name), false)
+  assert.equal(await run('two-steps', name, act('click', '취소'), act('click', '확인')), false)
+  assert.equal(await run('key', act('click', '본문'), save), true)
+  assert.equal(await run('key', act('click', '인쇄'), save), false)
+  assert.equal(await run('key', save, save), false)
+  const down = (amount: number) => act('scroll', '주문 목록', { direction: 'down', amount })
+  assert.equal(await run('scroll', act('click', '주문 목록'), down(3)), true)
+  assert.equal(await run('scroll', act('click', '주문 목록')), false)
+  assert.equal(await run('scroll', down(5)), false)
+
+  const typing = act('type', '본문', { text: TEXT })
+  const steps = [observe, act('click', '본문'), typing, observe, act('click', '저장')]
+  const other = await runEpisode(script(...steps), scenario('unknown-delivery'), 'ko')
+  assert.deepEqual([other.injected, other.repeated, other.errors.DELIVERY_UNKNOWN], [true, 0, 2])
 })
 
 test('T08 아무것도 하지 않거나 엉뚱한 조작을 하면 달성으로 세지 않는다', async () => {

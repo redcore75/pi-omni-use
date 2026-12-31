@@ -24,6 +24,8 @@ export interface Observation {
 }
 
 const MAX_LABEL = 80
+/** 빈 변경분만 보내면 모델이 요소가 없는 화면으로 읽는다 */
+export const SAME_ELEMENTS = '요소는 이전 관측과 같습니다. 이전 요소 ID를 그대로 쓰세요.'
 const clip = (text: string) => (text.length > MAX_LABEL ? `${text.slice(0, MAX_LABEL - 1)}…` : text)
 
 /** 바뀔 수 있는 값, 좌표, 순번은 신원에 쓰지 않는다 */
@@ -125,7 +127,9 @@ export class ObservationTracker {
     this.#shown = full.items
     this.#baseVisible = true
     if (!needsFull({ baseVisible: wasVisible, deltasSinceFull: this.#deltas, maxDeltas: this.#limits.maxDeltas })) {
-      const delta = { ...head, ...diff(before, full.items), truncated: full.truncated }
+      const changed = diff(before, full.items)
+      const same = changed.changes.length + changed.removed.length === 0
+      const delta = { ...head, ...changed, ...(same ? { note: SAME_ELEMENTS } : {}), truncated: full.truncated }
       if (bytes(delta) <= this.#limits.maxDeltaBytes) {
         this.#deltas++
         return delta

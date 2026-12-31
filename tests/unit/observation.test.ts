@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import type { Element } from '../../src/core/context/delta-snapshot.ts'
-import { type Limits, ObservationTracker, refind } from '../../src/core/observation.ts'
+import { type Limits, ObservationTracker, refind, SAME_ELEMENTS } from '../../src/core/observation.ts'
 import type { TreeNode } from '../../src/core/ports.ts'
 import { button, MockDriver } from '../fixtures/mock-driver.ts'
 
@@ -31,7 +31,9 @@ test('T03 처음에는 전체, 다음에는 추가와 변경과 삭제만 돌려
   assert.deepEqual(labels(second, 'changes'), ['취소', '본문'])
   assert.deepEqual(second.removed, [(first.elements as Element[])[0]!.id])
 
-  assert.deepEqual([(await observe()).changes, (await observe()).removed], [[], []])
+  assert.equal(second.note, undefined)
+  const same = await observe()
+  assert.deepEqual([same.changes, same.removed, same.note], [[], [], SAME_ELEMENTS])
 })
 
 test('T28 기준 관측이 사라졌거나 변경분이 길게 이어지면 전체를 다시 보낸다', async () => {
