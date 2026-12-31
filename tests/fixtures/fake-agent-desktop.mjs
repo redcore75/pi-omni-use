@@ -6,7 +6,8 @@ const stdin = readFileSync(0, 'utf8')
 appendFileSync(process.env.FAKE_LOG, `${JSON.stringify({ args, stdin, home: process.env.AGENT_DESKTOP_HOME })}\n`)
 const replies = JSON.parse(process.env.FAKE_REPLY)
 const command = args.find((a) => !a.startsWith('--'))
-const reply = replies[command] ?? replies['*']
+const target = args[args.indexOf(command) + 1]
+const reply = replies[`${command} ${target}`] ?? replies[command] ?? replies['*']
 if (reply === 'hang') setInterval(() => {}, 1000)
 else if (reply === 'garbage') process.stdout.write('{"ok":tr')
 else if (reply === 'crash') process.exit(134)

@@ -24,6 +24,8 @@ import { decodePng, encodePng, trimShadow } from '../png.ts'
 export const DRIVER_VERSION = '1.4.1'
 const MAX_OUTPUT = 32 * 1024 * 1024
 const KILL_GRACE_MS = 2_000
+/** 이보다 적게 남았으면 다시 보내지 않는다. 도중에 끊기면 결과를 알 수 없다 */
+const MIN_SCROLL_MS = 1_000
 
 type Json = Record<string, unknown>
 const isObject = (value: unknown): value is Json => typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -80,10 +82,14 @@ export interface DriverOptions {
   capturePath(): string
   /** 캡처 파일의 크기를 읽는다 */
   imageSize(path: string): Promise<{ widthPx: number; heightPx: number }>
+  /** 눌린 마우스 버튼을 뗀다. 드라이버에 없는 기능이라 OS별로 넣는다. 떼지 못하면 false */
+  releaseMouse?(deadlineMs: number): Promise<boolean>
 }
 
 export class AgentDesktopDriver implements DesktopDriver {
   readonly #o: DriverOptions
+  /** 최근 구조 조회의 요소. 전체 구조에서 같은 요소를 찾을 때 쓴다 */
+  #seen = new Map<string, Json>()
 
   constructor(options: DriverOptions) {
     this.#o = options
@@ -170,7 +176,7 @@ export class AgentDesktopDriver implements DesktopDriver {
         drag: 'physical',
         focus_window: 'physical',
       },
-      canReleaseHeldInput: false,
+      canReleaseHeldInput: this.#o.releaseMouse !== undefined,
       canDetectUserInput: false,
     } as const
     // 드라이버는 Wayland도 지원한다고 답하지만 이 제품은 지원하지 않는다(DEC-002)
@@ -247,6 +253,7 @@ export class AgentDesktopDriver implements DesktopDriver {
     )
     if (!isObject(data) || !isObject(data.tree)) throw new CuError('DRIVER_FAILED')
     const nodes: TreeNode[] = []
+    this.#seen.clear()
     this.#collect(data.tree, nodes)
     return { windowId, complete: data.complete === true, nodes }
   }
@@ -256,6 +263,7 @@ export class AgentDesktopDriver implements DesktopDriver {
     const role = str(node.role)
     const bounds = this.#rect(node.bounds)
     if (str(node.ref_id)) {
+      this.#seen.set(str(node.ref_id), node)
       out.push({
         ref: str(node.ref_id),
         role,
@@ -331,20 +339,60 @@ export class AgentDesktopDriver implements DesktopDriver {
         return this.#action(['press', this.#combo(request.keys), '--window-id', windowId], options)
       case 'scroll':
         if (!request.ref) return refuse('NOT_SUPPORTED')
-        return this.#action(
-          ['scroll', request.ref, '--direction', request.direction, '--amount', String(request.amount)],
-          options,
-        )
+        return this.#scroll(windowId, request.ref, request.direction, request.amount, options)
       case 'drag':
         if (!options.physicalInput) return refuse('PHYSICAL_INPUT_REQUIRED')
         if (!('ref' in request.from) || !('ref' in request.to)) return refuse('NOT_SUPPORTED')
         return this.#action(['drag', '--from', request.from.ref, '--to', request.to.ref], options)
       case 'focus_window':
         if (!options.physicalInput) return refuse('PHYSICAL_INPUT_REQUIRED')
-        return this.#action(['focus-window', '--window-id', windowId], options)
+        return this.#action(['focus-window', '--window-id', windowId], options).then((r) =>
+          // 창이 앞에 와도 입력을 보낸 것은 아니어서 성공 응답에 not_delivered가 온다(1.4.1, macOS)
+          r.delivery === 'not_sent' && !r.errorCode ? { ...r, delivery: 'unverified' as const } : r,
+        )
       default:
         return request satisfies never
     }
+  }
+
+  /**
+   * macOS의 목록과 표는 스크롤을 거부하고, 감싼 스크롤 영역은 -i 조회에 나오지 않는다(드라이버 매핑 G15).
+   * 보내지 않은 것이 확실할 때만 전체 구조에서 상위 영역을 찾아 그쪽으로 보낸다.
+   */
+  async #scroll(
+    windowId: string,
+    ref: string,
+    direction: string,
+    amount: number,
+    options: ActionOptions,
+  ): Promise<ActionResult> {
+    const from = performance.now()
+    const left = () => Math.round(options.deadlineMs - (performance.now() - from))
+    const send = (to: string, deadlineMs: number) =>
+      this.#action(['scroll', to, '--direction', direction, '--amount', String(amount)], { ...options, deadlineMs })
+    const first = await send(ref, options.deadlineMs)
+    const refused = first.delivery === 'not_sent' && first.errorCode === 'NOT_SUPPORTED'
+    if (this.#o.platform !== 'darwin' || !refused) return first
+    const area = await this.#scrollArea(windowId, ref, left()).catch(() => undefined)
+    if (!area || left() < MIN_SCROLL_MS) return first
+    return { ...(await send(area, left())), elapsedMs: Math.round(performance.now() - from) }
+  }
+
+  /** 요소를 감싼 가장 가까운 스크롤 영역. 같은 요소가 하나로 정해지지 않으면 찾지 않은 것으로 한다 */
+  async #scrollArea(windowId: string, ref: string, deadlineMs: number): Promise<string | undefined> {
+    const target = this.#seen.get(ref)
+    if (!target) return undefined
+    const key = (n: Json) => JSON.stringify([n.role, n.name, n.native_id, this.#rect(n.bounds)])
+    const args = ['snapshot', '--window-id', windowId, '--include-bounds', '--max-depth', '50']
+    const data = await this.#query(args, { deadlineMs })
+    const found: (string | undefined)[] = []
+    const visit = (node: Json, area?: string) => {
+      if (key(node) === key(target)) found.push(area)
+      const inside = node.role === 'scrollarea' ? str(node.ref_id) || undefined : area
+      for (const child of Array.isArray(node.children) ? node.children : []) if (isObject(child)) visit(child, inside)
+    }
+    if (isObject(data) && isObject(data.tree)) visit(data.tree)
+    return found.length === 1 ? found[0] : undefined
   }
 
   #combo(keys: string): string {
@@ -356,8 +404,10 @@ export class AgentDesktopDriver implements DesktopDriver {
       .join('+')
   }
 
-  async releaseAll(): Promise<'unsupported'> {
-    return 'unsupported'
+  async releaseAll(options: { deadlineMs: number }): Promise<'released' | 'unsupported'> {
+    if (!this.#o.releaseMouse) return 'unsupported'
+    if (!(await this.#o.releaseMouse(options.deadlineMs))) throw new CuError('DRIVER_FAILED')
+    return 'released'
   }
 }
 

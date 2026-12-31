@@ -5,6 +5,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { type ExtensionAPI, type ExtensionContext, resizeImage } from '@earendil-works/pi-coding-agent'
 import { pngSize, isSensitiveApp } from '../adapters/desktop-local.ts'
 import { AgentDesktopDriver, bundledDriver } from '../adapters/drivers/agent-desktop.ts'
+import { releaseMouse } from '../adapters/macos-input.ts'
 import { Controller } from '../core/controller.ts'
 import type { Clock, DesktopDriver } from '../core/ports.ts'
 import { isEnded, type Run } from '../core/run.ts'
@@ -104,6 +105,7 @@ export class Session {
       env: process.env,
       capturePath: () => join(makePrivate(join(root, 'captures')), `${randomUUID()}.png`),
       imageSize: pngSize,
+      ...(process.platform === 'darwin' ? { releaseMouse } : {}),
     })
   }
 

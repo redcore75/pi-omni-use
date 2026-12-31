@@ -15,6 +15,7 @@ import { createInterface } from 'node:readline/promises'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { parseArgs } from 'node:util'
 import { pngSize } from '../../../src/adapters/desktop-local.ts'
+import { releaseMouse } from '../../../src/adapters/macos-input.ts'
 import { AgentDesktopDriver, bundledDriver, DRIVER_VERSION } from '../../../src/adapters/drivers/agent-desktop.ts'
 import { CuError } from '../../../src/core/errors.ts'
 import type { TargetConfig } from '../../../src/schemas/config.ts'
@@ -128,6 +129,7 @@ async function trial(
     env: process.env,
     capturePath: () => join(dir, `capture-${++captures}.png`),
     imageSize: pngSize,
+    ...(MAC ? { releaseMouse } : {}),
   })
   const raw = (args: string[], stdin = '') =>
     new Promise<string>((resolve) => {
@@ -217,6 +219,10 @@ type Terminal = ReturnType<typeof createInterface>
 
 async function lockTrial(t: Trial, terminal: Terminal): Promise<Outcome> {
   const window = await trialWindow(t)
+  // 잠기면 구조 조회가 막힐 수 있어 누를 대상을 미리 찾아 둔다
+  const save = LAYOUT.items.find((i) => i.id === 'save')!.text
+  const node = (await t.driver.getTree(window.id, query)).nodes.find((n) => n.name === save)
+  if (!node) throw new Error(`"${save}" 요소가 없습니다`)
   await terminal.question(`Enter를 누른 뒤 바로 ${MAC ? 'Control+Command+Q' : 'Win+L'}로 잠그고, 20초쯤 뒤에 푸세요. `)
   const findings: Finding[] = []
   const seen = new Set<string>()
@@ -237,12 +243,6 @@ async function lockTrial(t: Trial, terminal: Terminal): Promise<Outcome> {
       seen.add(line)
       if (!locked || clicked) continue
       clicked = true
-      const save = LAYOUT.items.find((i) => i.id === 'save')!.text
-      const node = await t.driver.getTree(window.id, query).then(
-        (found) => found.nodes.find((n) => n.name === save),
-        () => undefined,
-      )
-      if (!node) continue
       const result = await t.driver.act(
         window.id,
         { kind: 'click', at: { ref: node.ref } },

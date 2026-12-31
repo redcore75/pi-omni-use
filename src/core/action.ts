@@ -8,6 +8,7 @@ import type { ActionStatus, Run, RunStore } from './run.ts'
 
 const ACTION_MS = 10_000
 const LAUNCH_MS = 30_000
+const RELEASE_MS = 3_000
 const QUERY_MS = 5_000
 const SETTLE_TRIES = 4
 const SETTLE_MS = 300
@@ -126,7 +127,16 @@ export async function performAction(args: ActArgs, ctx: ActionContext): Promise<
     })
     return { actionId, status, delivery: result.delivery, ...(error ? { error } : {}), ...(after ? { after } : {}) }
   }
-  if (result.delivery === 'uncertain') return settle('SENT', 'UNKNOWN', 'DELIVERY_UNKNOWN')
+  if (result.delivery === 'uncertain') {
+    // 드래그가 도중에 끊기면 버튼이 눌린 채 남을 수 있다. 떼지 못했으면 실행을 멈춘다
+    const released =
+      args.action !== 'drag' ||
+      (await ctx.driver.releaseAll({ deadlineMs: RELEASE_MS }).then(
+        () => true,
+        () => false,
+      ))
+    return settle('SENT', 'UNKNOWN', released ? 'DELIVERY_UNKNOWN' : 'SESSION_UNAVAILABLE')
+  }
   if (result.delivery === 'not_sent') {
     return settle('SENT', 'ERROR', isErrorCode(result.errorCode) ? result.errorCode : 'DRIVER_FAILED')
   }

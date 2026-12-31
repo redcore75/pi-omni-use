@@ -105,7 +105,11 @@ export class MockDriver implements DesktopDriver {
     return { delivery: 'verified', elapsedMs: 1, ...((await this.onAct(request)) ?? {}) }
   }
 
-  async releaseAll(): Promise<'unsupported'> {
-    return 'unsupported'
+  releases = 0
+  onRelease: () => Promise<'released' | 'unsupported'> = async () => 'unsupported'
+
+  releaseAll(): Promise<'released' | 'unsupported'> {
+    this.releases++
+    return this.onRelease()
   }
 }

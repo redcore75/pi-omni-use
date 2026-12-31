@@ -242,3 +242,59 @@ test('T04 macOS 캡처는 그림자를 잘라 낸 파일을 돌려준다', async
   await win.driver.capture('w-1', { deadlineMs: 5000 })
   assert.deepEqual(readFileSync(join(win.dir, 'cap.png')), shadowed)
 })
+
+test('창 활성화의 성공 응답은 not_delivered여도 보내지 않은 것으로 보지 않는다', async (t) => {
+  const answer = (ok: boolean) => ({
+    'focus-window': {
+      ok,
+      data: ok ? { disposition: { delivery: 'not_delivered' } } : null,
+      ...(ok ? {} : { error: { code: 'WINDOW_NOT_FOUND', disposition: { delivery: 'not_delivered' } } }),
+    },
+  })
+  const good = await setup(t, answer(true)).act({ kind: 'focus_window' }, true)
+  assert.deepEqual([good.delivery, good.errorCode], ['unverified', undefined])
+  const bad = await setup(t, answer(false)).act({ kind: 'focus_window' }, true)
+  assert.deepEqual([bad.delivery, bad.errorCode], ['not_sent', 'STALE_OBSERVATION'])
+})
+
+test('macOS에서 목록이 스크롤을 거부하면 감싼 스크롤 영역으로 한 번만 보낸다', async (t) => {
+  const bounds = { x: 0, y: 0, width: 50, height: 500 }
+  const list = { role: 'table', name: '목록', ref_id: 'list', bounds }
+  const area = (id: string, ...children: object[]) => ({ role: 'scrollarea', ref_id: id, children })
+  const tree = (...children: object[]) => ({ ok: true, data: { complete: true, tree: { role: 'window', children } } })
+  const failed = (code: string, delivery: string) => ({ ok: false, error: { code, disposition: { delivery } } })
+  const sent = { ok: true, data: { disposition: { delivery: 'delivered_unverified' } } }
+  const run = async (platform: NodeJS.Platform, refusal: object, ...children: object[]) => {
+    const s = setup(t, { snapshot: tree(...children), 'scroll list': refusal, scroll: sent }, platform)
+    await s.driver.getTree('w-1', { deadlineMs: 5000 })
+    const result = await s.act({ kind: 'scroll', direction: 'down', amount: 3, ref: 'list' })
+    return { result, to: s.calls().flatMap((c) => (c.args[0] === 'scroll' ? [c.args[1]] : [])) }
+  }
+  const refused = failed('ACTION_NOT_SUPPORTED', 'not_delivered')
+  const nested = [area('other'), area('outer', area('inner', list))]
+
+  const ok = await run('darwin', refused, ...nested)
+  assert.deepEqual([ok.result.delivery, ok.to], ['unverified', ['list', 'inner']])
+
+  // 보냈을 수도 있으면 다시 보내지 않는다
+  const unsure = await run('darwin', failed('ACTION_NOT_SUPPORTED', 'delivery_uncertain'), ...nested)
+  assert.deepEqual([unsure.result.delivery, unsure.to], ['uncertain', ['list']])
+  // 같은 요소가 둘이면 어느 영역인지 알 수 없다
+  const twins = await run('darwin', refused, area('a', list), area('b', list))
+  assert.deepEqual([twins.result.errorCode, twins.to], ['NOT_SUPPORTED', ['list']])
+  const win = await run('win32', refused, ...nested)
+  assert.deepEqual([win.result.errorCode, win.to], ['NOT_SUPPORTED', ['list']])
+})
+
+test('releaseAll은 버튼을 떼지 못하면 성공으로 답하지 않는다', async () => {
+  const create = (releaseMouse?: () => Promise<boolean>) =>
+    new AgentDesktopDriver({
+      ...{ command: 'x', home: 'x', targets: [], platform: 'darwin', env: {}, capturePath: () => '' },
+      imageSize: async () => ({ widthPx: 1, heightPx: 1 }),
+      ...(releaseMouse ? { releaseMouse } : {}),
+    })
+  const options = { deadlineMs: 1000 }
+  assert.equal(await create().releaseAll(options), 'unsupported')
+  assert.equal(await create(async () => true).releaseAll(options), 'released')
+  await assert.rejects(create(async () => false).releaseAll(options), { code: 'DRIVER_FAILED' })
+})

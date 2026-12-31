@@ -354,7 +354,10 @@ export const CHECKS: Check[] = [
         })
         const now = await t.bench.state()
         report('드래그 중 강제 종료 구분', answer.kind === 'no_answer', answered(answer))
-        report('강제 종료 뒤 눌린 키와 버튼(G1)', now.held.length === 0, held(now))
+        report('강제 종료 직후 눌린 키와 버튼(G1)', 'info', held(now))
+        const release = await t.driver.releaseAll(query).catch(() => '실패')
+        const later = await t.bench.state()
+        report('제품의 버튼 해제(releaseAll)', later.held.length === 0, `${release}, ${held(later)}`)
       } finally {
         const released = await t.bench.command('release')
         if (released.held.length > 0) report('버튼 해제', false, `${held(released)}. 해당 버튼을 한 번 눌렀다 떼세요`)

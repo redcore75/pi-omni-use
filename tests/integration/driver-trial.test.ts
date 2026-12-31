@@ -206,6 +206,7 @@ class Fake implements Bench {
         window(),
       ],
       getTree: async (windowId: string) => ({ windowId, complete: true, nodes: this.#nodes() }),
+      releaseAll: async () => 'unsupported',
       capture: async (windowId: string) => ({
         ...{ windowId, path: this.#image, widthPx: FRAME.width, heightPx: FRAME.height },
         windowBounds: window().bounds,

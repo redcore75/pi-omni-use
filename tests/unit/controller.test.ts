@@ -320,3 +320,27 @@ test('기다리기는 조건이 맞으면 바로, 아니면 시간이 되면 끝
   assert.equal((await wait('없음')).met, false)
   assert.ok(f.clock.time - before <= 1300)
 })
+
+test('T06 드래그 결과를 모르면 버튼을 떼고, 떼지 못하면 실행을 멈춘다', async () => {
+  const drag = async (onRelease: () => Promise<'released' | 'unsupported'>, delivery: 'uncertain' | 'verified') => {
+    const f = await running({}, { physicalInput: true })
+    f.driver.onAct = () => ({ delivery })
+    f.driver.onRelease = onRelease
+    const { id, el } = await f.look()
+    const result = await f.act({ action: 'drag', observationId: id, elementId: el('저장'), toElementId: el('본문') })
+    assert.equal(f.driver.sent.length, 1)
+    return { error: result.error, releases: f.driver.releases, state: f.controller.run?.state }
+  }
+  const released = async () => 'released' as const
+  assert.deepEqual(await drag(released, 'uncertain'), { error: 'DELIVERY_UNKNOWN', releases: 1, state: 'RUNNING' })
+  const stuck = await drag(() => Promise.reject(new Error('못 뗌')), 'uncertain')
+  assert.deepEqual(stuck, { error: 'SESSION_UNAVAILABLE', releases: 1, state: 'PAUSED' })
+  // 결과를 아는 드래그 뒤에는 사용자의 버튼을 건드리지 않는다
+  assert.equal((await drag(released, 'verified')).releases, 0)
+
+  const f = await running()
+  f.driver.onAct = () => ({ delivery: 'uncertain' })
+  const { id, el } = await f.look()
+  await f.act({ action: 'click', observationId: id, elementId: el('저장') })
+  assert.equal(f.driver.releases, 0)
+})
