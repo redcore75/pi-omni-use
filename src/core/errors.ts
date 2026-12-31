@@ -16,6 +16,7 @@ export const NEXT = {
   DELIVERY_UNKNOWN:
     'Look at the screen with cu_observe, tell the user what you saw, then stop. Other actions and cu_finish are also refused until the user confirms.',
   USER_TAKEOVER: 'The user is in control. Stop.',
+  ACCESS_DENIED: 'The OS does not allow access to this app. Tell the user and stop.',
   SESSION_UNAVAILABLE: 'The screen is not available. Stop.',
   LEASE_LOST: 'Another run is using the input. Stop.',
   STORAGE_UNAVAILABLE: 'Records cannot be saved. Stop.',

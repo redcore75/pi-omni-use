@@ -13,6 +13,7 @@ import { type Config, loadConfig, type TargetConfig } from '../schemas/config.ts
 import { appDirectory, dataDirProblem, freeBytes, makePrivate } from '../store/paths.ts'
 import { SqliteStore } from '../store/sqlite.ts'
 import { modelProblem } from './model.ts'
+import { pauseNotice } from './notices.ts'
 import { TOOL_NAMES, type ToolReply } from './tools.ts'
 
 const HEARTBEAT_MS = 10_000
@@ -172,6 +173,8 @@ export class Session {
 
   #onState(run: Run): void {
     this.#ctx?.ui.setStatus('cu', isEnded(run.state) ? undefined : `CU ${run.state}`)
+    const notice = run.state === 'PAUSED' ? pauseNotice(run.stateReason, process.platform) : undefined
+    if (notice) this.#ctx?.ui.notify(`실행을 멈췄습니다. ${notice}\n이어서 하려면 /cu-resume ${run.runId}`, 'warning')
     if (isEnded(run.state)) {
       clearInterval(this.#timer)
       if (this.#previousTools) this.#pi.setActiveTools(this.#previousTools)

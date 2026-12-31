@@ -13,6 +13,7 @@ const POLL_MS = 300
 const MAX_INVALID = 3
 const PAUSING: readonly ErrorCode[] = [
   'USER_TAKEOVER',
+  'ACCESS_DENIED',
   'SESSION_UNAVAILABLE',
   'LEASE_LOST',
   'STORAGE_UNAVAILABLE',

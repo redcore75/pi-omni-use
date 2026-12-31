@@ -4,12 +4,14 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { isSensitiveApp, pngSize } from '../../src/adapters/desktop-local.ts'
-import { diagnose, type DoctorInput, formatChecks } from '../../src/cli/doctor.ts'
+import { checkApp, diagnose, type DoctorInput, formatChecks } from '../../src/cli/doctor.ts'
 import { type ResultEntry, selectPrunes } from '../../src/core/context/context-pruner.ts'
 import { pressure } from '../../src/core/context/token-budget.ts'
+import { CuError } from '../../src/core/errors.ts'
 import { modelProblem, normalizeBox, remoteHost } from '../../src/pi-adapter/model.ts'
 import { loadConfig } from '../../src/schemas/config.ts'
 import { appDirectory, dataDirProblem } from '../../src/store/paths.ts'
+import { MockDriver } from '../fixtures/mock-driver.ts'
 
 const model = (more: object = {}) => ({
   id: 'any-vlm',
@@ -116,6 +118,7 @@ test('A-5 doctor는 실패 원인을 항목별로 구분하고 조치를 알려 
     config: { targets: 1 },
     driver: { version: '1', expected: '1' },
     session,
+    apps: [{ id: 'a', state: 'ok' }],
     storage: { path: 'x', freeBytes: 2, minFreeBytes: 1 },
   }
   const failing = (more: Partial<DoctorInput>) =>
@@ -129,8 +132,26 @@ test('A-5 doctor는 실패 원인을 항목별로 구분하고 조치를 알려 
   assert.deepEqual(failing({ driver: new Error('막힘') }), ['드라이버', '화면'])
   assert.deepEqual(failing({ driver: { version: '2', expected: '1' } }), ['드라이버'])
   assert.deepEqual(failing({ storage: { path: 'x', freeBytes: 0, minFreeBytes: 1 } }), ['저장 공간'])
+  assert.deepEqual(failing({ apps: [{ id: 'a', state: 'closed' }] }), [])
+  assert.deepEqual(failing({ apps: [{ id: 'a', state: 'failed' }] }), ['앱 a'])
+  const denied = { ...good, apps: [{ id: 'a', state: 'denied' as const }] }
+  assert.match(formatChecks(diagnose(denied, 'win32')), /\[문제\] 앱 a:.*\n\s+조치: .*관리자 권한/)
+  assert.match(formatChecks(diagnose(denied, 'darwin')), /조치: .*손쉬운 사용/)
   for (const problem of ['locked', 'lock_unknown', 'permission', 'wayland', 'no_desktop'] as const) {
     const checks = diagnose({ ...good, session: { ...session, sessionReady: false, problem } })
     assert.match(formatChecks(checks), /\[문제\] 화면:.*\n\s+조치:/, problem)
   }
+})
+
+test('T07 doctor는 등록한 앱의 창을 읽어 권한 문제를 구분하고 조작하지 않는다', async () => {
+  const driver = new MockDriver()
+  const state = async () => (await checkApp(driver, 'app', 1000)).state
+  assert.equal(await state(), 'ok')
+  driver.getTree = async () => Promise.reject(new CuError('ACCESS_DENIED'))
+  assert.equal(await state(), 'denied')
+  driver.getTree = async () => Promise.reject(new CuError('DRIVER_FAILED'))
+  assert.equal(await state(), 'failed')
+  driver.windows = []
+  assert.equal(await state(), 'closed')
+  assert.equal(driver.sent.length, 0)
 })

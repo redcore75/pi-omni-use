@@ -239,6 +239,13 @@ test('D01 npm으로 설치한 드라이버가 전역 설치 없이 JSON으로 �
   assert.equal((result.data as { version: string }).version, DRIVER_VERSION)
 })
 
+test('T07 권한이 더 높은 앱은 화면 문제와 구분하고 조작을 보내지 않은 것으로 답한다', async (t) => {
+  const s = setup(t, { '*': failed('PERM_DENIED') }, 'win32')
+  await assert.rejects(s.driver.getTree('w-1', { deadlineMs: 5000 }), { code: 'ACCESS_DENIED' })
+  const { delivery, errorCode } = await s.act(click)
+  assert.deepEqual([delivery, errorCode], ['not_sent', 'ACCESS_DENIED'])
+})
+
 test('T07 Windows에서 화면이 잠겼거나 확인하지 못하면 드라이버를 부르지 않는다', async (t) => {
   const reply = { '*': sent('delivered_verified') }
   for (const lock of ['locked', 'unknown'] as const) {

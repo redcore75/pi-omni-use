@@ -1,11 +1,12 @@
 import { type ExtensionAPI, type ExtensionCommandContext, VERSION } from '@earendil-works/pi-coding-agent'
 import { DRIVER_VERSION } from '../adapters/drivers/agent-desktop.ts'
-import { diagnose, formatChecks } from '../cli/doctor.ts'
+import { type AppCheck, checkApp, diagnose, formatChecks } from '../cli/doctor.ts'
 import { isEnded } from '../core/run.ts'
 import { DEFAULTS, type TargetConfig } from '../schemas/config.ts'
 import { freeBytes, makePrivate } from '../store/paths.ts'
 import { unsupportedPiReason } from './compat.ts'
 import { modelProblem, remoteHost } from './model.ts'
+import { pauseNotice } from './notices.ts'
 import type { Session } from './session.ts'
 import { resumeMessage, startMessage } from './prompts.ts'
 
@@ -27,6 +28,10 @@ export function registerDoctor(pi: ExtensionAPI, session: Session): void {
       const config = await attempt(() => session.loadConfig(ctx))
       const usable = config instanceof Error ? DEFAULTS : config
       const driver = session.agentDesktop(usable)
+      const screen = await attempt(() => driver.capabilities({ deadlineMs: 10_000 }))
+      const apps: AppCheck[] = []
+      if (!(screen instanceof Error) && screen.sessionReady)
+        for (const { id } of usable.targets) apps.push(await checkApp(driver, id, 5_000))
       const checks = diagnose({
         piProblem: unsupportedPiReason(VERSION),
         modelProblem: modelProblem(ctx.model),
@@ -36,7 +41,8 @@ export function registerDoctor(pi: ExtensionAPI, session: Session): void {
           if (result.kind !== 'answer' || !result.ok) throw new Error('드라이버 실행 실패')
           return { version: String((result.data as { version?: unknown }).version), expected: DRIVER_VERSION }
         }),
-        session: await attempt(() => driver.capabilities({ deadlineMs: 10_000 })),
+        session: screen,
+        apps,
         storage: await attempt(() => {
           const path = makePrivate(usable.storage.dataDir ?? session.appDir)
           return { path, freeBytes: freeBytes(path), minFreeBytes: usable.storage.minFreeBytes }
@@ -113,12 +119,14 @@ export function registerCommands(pi: ExtensionAPI, session: Session): void {
     const lines = runs.map((run) => {
       const point = session.store().latestCheckpoint(run.runId)
       const reason = run.stateReason ? ` (${run.stateReason})` : ''
+      const notice = run.state === 'PAUSED' ? pauseNotice(run.stateReason, process.platform) : undefined
       const left = Math.max(0, Math.round((run.deadlineAt - Date.now()) / 60_000))
       return [
         `${run.runId}: ${run.state}${reason}`,
         `  목표: ${run.goal}`,
         `  조작 ${run.actionCount}/${run.maxActions}, 남은 시간 ${left}분`,
         `  끝낸 단계: ${point?.doneSteps.at(-1) ?? '없음'}, 다음: ${point?.nextStep || '없음'}`,
+        ...(notice ? [`  ${notice}`] : []),
       ].join('\n')
     })
     ctx.ui.notify(lines.join('\n') || '진행 중인 실행이 없습니다.', 'info')

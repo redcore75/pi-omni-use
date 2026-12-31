@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { type TestContext, test } from 'node:test'
 import { type FauxResponseStep, fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai/providers/faux'
+import { CuError } from '../../src/core/errors.ts'
 import { assemble } from '../../src/extension.ts'
 import type { Session } from '../../src/pi-adapter/session.ts'
 import { TOOL_NAMES } from '../../src/pi-adapter/tools.ts'
@@ -96,6 +97,17 @@ test('/cu-start부터 관측, 조작, 사용자 확인까지 실제 Pi에서 끝
   ])
   assert.equal(f.faux.state.callCount, 4)
   assert.deepEqual(f.session.getActiveToolNames(), before)
+})
+
+test('T07 앱을 읽을 권한이 없으면 조작 없이 멈추고 이유를 사용자에게 알린다', async (t) => {
+  const f = await setup(t, [observe(), fauxAssistantMessage('권한이 없어 멈춥니다')])
+  f.driver.getTree = async () => Promise.reject(new CuError('ACCESS_DENIED'))
+  await f.command('/cu-start 메모를 저장')
+  const run = f.cu.controller?.run
+  assert.deepEqual([run?.state, run?.stateReason, f.driver.sent.length], ['PAUSED', 'ACCESS_DENIED', 0])
+  assert.equal(f.notes.filter((n) => n.includes('실행을 멈췄습니다. 앱을 읽거나 조작할 권한이 없습니다.')).length, 1)
+  await f.session.prompt('/cu-status')
+  assert.match(f.notes.at(-1) ?? '', /PAUSED \(ACCESS_DENIED\)[^]*권한이 없습니다/)
 })
 
 test('T10 모델이 중간에 멈추면 남은 목표를 넣어 이어 가고 완료 뒤에는 요청하지 않는다', async (t) => {
