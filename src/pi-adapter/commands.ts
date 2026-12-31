@@ -102,14 +102,20 @@ export function registerCommands(pi: ExtensionAPI, session: Session): void {
       `앱: ${targetId} (이 PC의 화면)`,
       `한도: ${config.run.maxMinutes}분, 조작 ${config.run.maxActions}회`,
       host ? `화면 내용이 ${host}(으)로 전송됩니다.` : '화면 내용은 이 장비의 모델로만 전송됩니다.',
-      '절전 방지는 아직 지원하지 않습니다. PC가 잠기면 조작이 멈춥니다.',
+      session.awakeNotice(config),
     ].join('\n')
     if (!(await ctx.ui.confirm('Computer Use를 시작할까요?', summary))) return
     const physicalInput = await ctx.ui.confirm(
       '실제 마우스와 키보드 사용도 허용할까요?',
       '허용하면 실행 중에 창이 앞으로 나오고 마우스가 움직일 수 있습니다. 거부하면 드래그와 더블클릭을 쓸 수 없습니다.',
     )
-    await controller.start({ goal, targetId, physicalInput, configHash, dataRoot, environment: 'local' })
+    if (!(await session.holdAwake(ctx, config))) return
+    try {
+      await controller.start({ goal, targetId, physicalInput, configHash, dataRoot, environment: 'local' })
+    } catch (error) {
+      await session.releaseAwake()
+      throw error
+    }
     pi.sendUserMessage(startMessage(goal, targetId))
   })
 
@@ -152,7 +158,7 @@ export function registerCommands(pi: ExtensionAPI, session: Session): void {
     await ctx.waitForIdle()
     const run = session.store().getRun(runId)
     if (!run || isEnded(run.state)) throw new Error('이어서 할 수 있는 실행이 아닙니다.')
-    const { controller, configHash } = session.prepare(ctx)
+    const { controller, config, configHash } = session.prepare(ctx)
     session.store().recover(Date.now())
     const resolved = new Map<string, boolean>()
     for (const action of session.store().unknownActions(runId)) {
@@ -163,7 +169,13 @@ export function registerCommands(pi: ExtensionAPI, session: Session): void {
       resolved.set(action.actionId, answer === yes)
     }
     if (!(await ctx.ui.confirm('이어서 진행할까요?', `목표: ${run.goal}`))) return
-    await controller.resume(runId, configHash, resolved)
+    if (!(await session.holdAwake(ctx, config, runId))) return
+    try {
+      await controller.resume(runId, configHash, resolved)
+    } catch (error) {
+      await session.releaseAwake()
+      throw error
+    }
     pi.sendUserMessage(resumeMessage(controller.summary()))
   })
 }

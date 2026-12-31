@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { type TestContext, test } from 'node:test'
 import { type FauxResponseStep, fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai/providers/faux'
+import type { KeepAwake } from '../../src/adapters/power.ts'
 import { CuError } from '../../src/core/errors.ts'
 import { assemble } from '../../src/extension.ts'
 import type { Session } from '../../src/pi-adapter/session.ts'
@@ -34,10 +35,21 @@ const press =
 async function setup(
   t: TestContext,
   responses: FauxResponseStep[],
-  more: { appDir?: string; confirm?: (title: string) => boolean; tokensPerSecond?: number; settings?: object } = {},
+  more: {
+    appDir?: string
+    confirm?: (title: string) => boolean
+    tokensPerSecond?: number
+    settings?: object
+    keepAwake?: KeepAwake
+    run?: object
+  } = {},
 ) {
   const appDir = more.appDir ?? mkdtempSync(join(tmpdir(), 'omni 앱 '))
-  const config = { targets: [{ id: 'app', kind: 'desktop', app: {} }], storage: { minFreeBytes: 1 } }
+  const config = {
+    targets: [{ id: 'app', kind: 'desktop', app: {} }],
+    storage: { minFreeBytes: 1 },
+    ...(more.run ? { run: more.run } : {}),
+  }
   writeFileSync(join(appDir, 'config.json'), JSON.stringify(config))
   const driver = new MockDriver()
   /** 제어 중 표시와 입력의 순서 */
@@ -56,7 +68,7 @@ async function setup(
     ...(more.tokensPerSecond ? { tokensPerSecond: more.tokensPerSecond } : {}),
     ...(more.settings ? { settings: more.settings } : {}),
     extension: (api) => {
-      session = assemble(api, { appDir, driver, indicator })
+      session = assemble(api, { appDir, driver, indicator, ...(more.keepAwake ? { keepAwake: more.keepAwake } : {}) })
     },
     ui: {
       confirm: async (title) => {
@@ -282,4 +294,65 @@ test('제어 중 표시는 입력보다 먼저 켜지고 끝나면 꺼진다', a
   assert.equal(marksAtFirstCall, 1, '모델이 화면을 보기 전에 켜진다')
   assert.equal(f.marks[f.marks.indexOf('act') - 1], 'point', '누르기 직전에 자리를 가리킨다')
   assert.equal(f.marks.at(-1), 'hide')
+})
+
+const AWAKE = '실행하는 동안 PC가 잠들지 않게 할까요?'
+const NOT_AWAKE = '절전을 막지 못했습니다. 그래도 진행할까요?'
+/** 켜고 푼 순서를 적는 모의 절전 방지 */
+function awake(fail = false) {
+  const log: string[] = []
+  const keepAwake: KeepAwake = async () => {
+    log.push('hold')
+    return fail
+      ? { held: false, reason: '모의 실패' }
+      : { held: true, hold: { release: async () => void log.push('release') } }
+  }
+  return { log, keepAwake }
+}
+const done = () => [observe(), press('저장'), finish(), fauxAssistantMessage('끝')]
+
+test('T31 허락했을 때만 절전을 막고 끝나면 푼다', async (t) => {
+  for (const [run, allow, asks, expected] of [
+    [undefined, true, true, ['hold', 'release']],
+    [undefined, false, true, []],
+    [{ keepAwake: 'on' }, true, false, ['hold', 'release']],
+    [{ keepAwake: 'off' }, true, false, []],
+  ] as const) {
+    const { log, keepAwake } = awake()
+    const confirm = (title: string) => (title === AWAKE ? allow : !title.includes('마우스'))
+    const f = await setup(t, done(), { keepAwake, confirm, ...(run ? { run } : {}) })
+    await f.command('/cu-start 메모를 저장')
+    assert.equal(f.cu.controller?.run?.state, 'COMPLETED')
+    assert.deepEqual([f.asked.includes(AWAKE), log], [asks, [...expected]])
+  }
+})
+
+test('T31 절전을 막지 못하면 계속할지 묻고, 거부하면 시작하지 않는다', async (t) => {
+  const stopped = await setup(t, done(), { ...awake(true), confirm: (title) => title !== NOT_AWAKE })
+  await stopped.session.prompt('/cu-start 메모를 저장')
+  assert.deepEqual([stopped.asked.at(-1), stopped.cu.isActive()], [NOT_AWAKE, false])
+
+  const went = await setup(t, done(), awake(true))
+  await went.command('/cu-start 메모를 저장')
+  assert.equal(went.cu.controller?.run?.state, 'COMPLETED')
+})
+
+test('T31 멈추면 풀고, 같은 Pi에서 재개하면 다시 묻지 않고 켠다', async (t) => {
+  const { log, keepAwake } = awake()
+  const stops = Array.from({ length: 4 }, () => fauxAssistantMessage('멈춤'))
+  const f = await setup(t, [...stops, ...done()], { keepAwake })
+  await f.command('/cu-start 메모를 저장')
+  const run = f.cu.controller!.run!
+  assert.deepEqual([run.state, log], ['PAUSED', ['hold', 'release']])
+  await f.command(`/cu-resume ${run.runId}`)
+  assert.deepEqual(log, ['hold', 'release', 'hold', 'release'])
+  assert.equal(f.asked.filter((title) => title === AWAKE).length, 1)
+})
+
+test('T31 시작하지 못하면 절전 방지도 푼다', async (t) => {
+  const { log, keepAwake } = awake()
+  const f = await setup(t, [], { keepAwake })
+  f.driver.capabilities = async () => Promise.reject(new Error('화면 없음'))
+  await f.session.prompt('/cu-start 메모를 저장')
+  assert.deepEqual([f.cu.isActive(), log], [false, ['hold', 'release']])
 })

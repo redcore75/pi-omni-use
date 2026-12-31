@@ -6,9 +6,10 @@ import { type ExtensionAPI, type ExtensionContext, resizeImage } from '@earendil
 import { pngSize, isSensitiveApp } from '../adapters/desktop-local.ts'
 import { AgentDesktopDriver, bundledDriver } from '../adapters/drivers/agent-desktop.ts'
 import { osExtras } from '../adapters/os-extras.ts'
+import { type KeepAwake, osKeepAwake } from '../adapters/power.ts'
 import { WindowsIndicator } from '../adapters/windows-indicator.ts'
 import { Controller } from '../core/controller.ts'
-import type { Clock, ControlIndicator, DesktopDriver } from '../core/ports.ts'
+import type { AwakeHold, Clock, ControlIndicator, DesktopDriver } from '../core/ports.ts'
 import { isEnded, type Run } from '../core/run.ts'
 import { type Config, loadConfig, type TargetConfig } from '../schemas/config.ts'
 import { appDirectory, dataDirProblem, freeBytes, makePrivate } from '../store/paths.ts'
@@ -23,6 +24,7 @@ export interface Overrides {
   appDir?: string
   driver?: DesktopDriver
   indicator?: ControlIndicator
+  keepAwake?: KeepAwake
 }
 
 const systemClock: Clock = {
@@ -40,6 +42,10 @@ export class Session {
   readonly #pi: ExtensionAPI
   readonly #overrides: Overrides
   readonly #indicator: ControlIndicator | undefined
+  readonly #keepAwake: KeepAwake | undefined
+  #hold: AwakeHold | undefined
+  /** 같은 Pi에서 재개할 때 다시 묻지 않도록 기억한 답 */
+  #awake: { runId: string | undefined; wanted: boolean } | undefined
   #store: SqliteStore | undefined
   #previousTools: string[] | undefined
   #ctx: ExtensionContext | undefined
@@ -52,6 +58,7 @@ export class Session {
     const real = process.platform === 'win32' && !overrides.driver
     const warn = (message: string) => this.#ctx?.ui.notify(message, 'warning')
     this.#indicator = overrides.indicator ?? (real ? new WindowsIndicator(warn) : undefined)
+    this.#keepAwake = overrides.keepAwake ?? (overrides.driver ? undefined : osKeepAwake(process.platform, process.env))
     this.appDir = overrides.appDir ?? appDirectory(process.platform, process.env)
   }
 
@@ -169,6 +176,46 @@ export class Session {
     return { controller: this.controller, config, dataRoot, configHash: hash(JSON.stringify(config)) }
   }
 
+  /** 시작을 확인받을 때 보여 줄 절전 안내 */
+  awakeNotice(config: Config): string {
+    if (!this.#keepAwake) return '절전 방지는 아직 지원하지 않습니다. PC가 잠들거나 잠기면 조작이 멈춥니다.'
+    if (config.run.keepAwake === 'on') return '실행하는 동안 PC가 잠들거나 화면이 꺼지지 않게 합니다.'
+    return 'PC가 잠들거나 잠기면 조작이 멈춥니다.'
+  }
+
+  /** 실행을 시작하거나 재개하기 직전에 절전 방지를 켠다. 사용자가 그만두기로 했으면 false */
+  async holdAwake(ctx: ExtensionContext, config: Config, runId?: string): Promise<boolean> {
+    if (!this.#keepAwake || config.run.keepAwake === 'off') return true
+    const remembered = runId !== undefined && this.#awake?.runId === runId ? this.#awake.wanted : undefined
+    const wanted =
+      config.run.keepAwake === 'on' ||
+      (remembered ??
+        (await ctx.ui.confirm(
+          '실행하는 동안 PC가 잠들지 않게 할까요?',
+          [
+            '끝나거나 멈추면 바로 풉니다. Windows 전원 설정은 바꾸지 않습니다.',
+            '화면도 꺼지지 않으므로 자리를 비우면 다른 사람이 볼 수 있습니다.',
+            '직접 잠그거나, 덮개를 닫거나, 화면 보호기나 회사 정책으로 잠기는 것은 막지 못합니다.',
+            '거부해도 실행은 시작합니다.',
+          ].join('\n'),
+        )))
+    this.#awake = { runId, wanted }
+    if (!wanted) return true
+    await this.releaseAwake()
+    const result = await this.#keepAwake()
+    if (result.held) {
+      this.#hold = result.hold
+      return true
+    }
+    return ctx.ui.confirm('절전을 막지 못했습니다. 그래도 진행할까요?', result.reason)
+  }
+
+  async releaseAwake(): Promise<void> {
+    const hold = this.#hold
+    this.#hold = undefined
+    await hold?.release()
+  }
+
   async call(ctx: ExtensionContext, work: (controller: Controller) => Promise<ToolReply>): Promise<ToolReply> {
     this.#ctx = ctx
     if (!this.controller)
@@ -182,7 +229,7 @@ export class Session {
     this.#store?.close()
     this.#store = undefined
     this.controller = undefined
-    await this.#indicator?.hide()
+    await Promise.all([this.#indicator?.hide(), this.releaseAwake()])
   }
 
   #isStopped(): boolean {
@@ -191,7 +238,10 @@ export class Session {
   }
 
   #onState(run: Run): void {
-    if (run.state === 'PAUSED' || isEnded(run.state)) void this.#indicator?.hide()
+    if (run.state === 'PAUSED' || isEnded(run.state)) {
+      void this.#indicator?.hide()
+      void this.releaseAwake()
+    } else if (this.#awake) this.#awake.runId = run.runId
     this.#ctx?.ui.setStatus('cu', isEnded(run.state) ? undefined : `CU ${run.state}`)
     const notice = run.state === 'PAUSED' ? pauseNotice(run.stateReason, process.platform) : undefined
     if (notice) this.#ctx?.ui.notify(`실행을 멈췄습니다. ${notice}\n이어서 하려면 /cu-resume ${run.runId}`, 'warning')
