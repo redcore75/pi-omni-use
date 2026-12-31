@@ -1,5 +1,5 @@
 import type { ActArgs } from '../schemas/tools.ts'
-import { boxCenterToWindowPoint, type Box, screenPoint } from './coordinates.ts'
+import { assertClickable, boxCenterToWindowPoint, type Box, screenPoint } from './coordinates.ts'
 import { CuError, type ErrorCode, isErrorCode } from './errors.ts'
 import { type Observation, refind } from './observation.ts'
 import { decide } from './policy.ts'
@@ -61,6 +61,8 @@ export async function performAction(args: ActArgs, ctx: ActionContext): Promise<
   const before = args.action === 'open_app' ? undefined : latest(args, ctx.observation)
   const nodes = [args.elementId, args.toElementId].flatMap((id) => (id ? [lookup(before, id)] : []))
   const place = before && resolve(args, before)
+  // 보낼 수 없는 조작은 승인을 묻기 전에 거부한다
+  if (before && pressesByMouse(args, run)) for (const node of nodes) assertClickable(node.bounds, before.window.bounds)
 
   const fingerprint = ctx.hash(
     JSON.stringify([
@@ -73,6 +75,8 @@ export async function performAction(args: ActArgs, ctx: ActionContext): Promise<
       args.direction,
       args.amount,
       ids(nodes),
+      // 이름이 같은 다른 행을 누른 것은 반복이 아니다. 해시로만 남긴다
+      nodes.map((n) => (n.secure ? undefined : n.value)),
       before?.signature,
     ]),
   )
@@ -211,6 +215,13 @@ function lookup(observation: Observation | undefined, id: string): TreeNode {
   return node
 }
 
+/** 승인을 물을 때 보일 이름. 이름이 없으면 값으로 무엇을 누르는지 알린다 */
+function shown(node: TreeNode): string {
+  if (node.name.trim() || node.secure) return node.name
+  const value = (node.value ?? '').replace(/\s+/g, ' ').trim()
+  return value.length > MAX_SHOWN ? `${value.slice(0, MAX_SHOWN)}…` : value
+}
+
 const ids = (nodes: TreeNode[]) => nodes.map((n) => ({ role: n.role, name: n.name, nativeId: n.nativeId }))
 
 /** 좌표는 보내기 전에 미리 계산해 창 밖이면 기록도 남기지 않고 거부한다 */
@@ -254,7 +265,7 @@ async function askIfNeeded(
   if (!store.transition(run.runId, 'RUNNING', 'WAIT_APPROVAL', clock.now())) throw new CuError('SESSION_UNAVAILABLE')
   const answer = await ctx.approve({
     window: before?.window.title ?? run.targetId,
-    action: [args.action, ...nodes.map((n) => `"${n.name}"`), args.keys].filter(Boolean).join(' '),
+    action: [args.action, ...nodes.map((n) => `"${shown(n)}"`), args.keys].filter(Boolean).join(' '),
     effect,
     timeoutMs: APPROVAL_MS,
   })
@@ -276,6 +287,8 @@ async function askIfNeeded(
   if (repeated) ctx.sentBeforeResume.splice(ctx.sentBeforeResume.indexOf(repeated), 1)
   return approvalId
 }
+
+const MAX_SHOWN = 80
 
 /** 되풀이해도 바뀌는 것이 없는 조작 */
 const HARMLESS = new Set(['scroll', 'focus_window', 'open_app'])
@@ -312,9 +325,16 @@ async function recheck(
 
   const tree = await ctx.driver.getTree(window.id, query)
   if ((approved || byPoint) && !sameScreen(tree, before)) throw new CuError('STALE_OBSERVATION')
-  const fresh = nodes.map((node) => refind(node, tree))
+  // 입력 결과는 역할과 이름이 같은 요소에서 찾으므로 그런 요소가 여럿이면 입력하지 않는다
+  const byValue = args.action !== 'type'
+  const fresh = nodes.map((node) => refind(node, tree, { byValue }))
+  if (pressesByMouse(args, ctx.run)) for (const node of fresh) assertClickable(node.bounds, window.bounds)
   return toRequest(args, { from: place.from ?? ref(fresh[0]), to: place.to ?? ref(fresh.at(-1)) })
 }
+
+/** 요소의 자리를 실제 마우스로 누르는 조작 */
+const PRESSES = new Set<ActArgs['action']>(['click', 'double_click', 'right_click', 'drag'])
+const pressesByMouse = (args: ActArgs, run: { physicalInput: boolean }) => run.physicalInput && PRESSES.has(args.action)
 
 const ref = (node: TreeNode | undefined): Place | undefined => node && { ref: node.ref }
 

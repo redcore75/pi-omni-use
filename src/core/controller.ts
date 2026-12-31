@@ -252,7 +252,9 @@ export class Controller {
       this.#repeatRejected = false
       if (args.action === 'type' && outcome.delivery !== 'not_sent') this.#textPending = outcome.status !== 'VERIFIED'
       const { after, error } = outcome
-      if (error && PAUSING.includes(error)) this.pause(error)
+      // 보내기 전에 사용자가 취소한 것은 화면 문제가 아니다
+      const cancelled = signal?.aborted && error === 'SESSION_UNAVAILABLE' && outcome.delivery === 'not_sent'
+      if (error && PAUSING.includes(error)) this.pause(cancelled ? 'user' : error)
       return {
         body: {
           ok: outcome.status === 'VERIFIED',

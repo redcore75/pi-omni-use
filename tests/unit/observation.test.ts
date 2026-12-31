@@ -87,6 +87,26 @@ test('T27-01, 02, 08 대상을 하나로 정할 수 없으면 거부한다', () 
   assert.throws(() => refind(target, tree([{ ...target, enabled: false }])), { code: 'TARGET_NOT_READY' })
 })
 
+test('T27-02 역할과 이름이 같으면 요청했을 때만 값으로 하나를 고른다', () => {
+  const row = (value: string | undefined, ref: string, more: Partial<TreeNode> = {}): TreeNode => {
+    const { value: _, ...node } = button('', { role: 'textfield', ref, ...more })
+    return value === undefined ? node : { ...node, value }
+  }
+  const tree = (...nodes: TreeNode[]) => ({ windowId: 'w1', complete: true, nodes })
+  const rows = [row('자료17', 'a'), row('자료18', 'b'), row('자료19', 'c')]
+  const byValue = { byValue: true }
+  assert.equal(refind(row('자료18', '옛 참조'), tree(...rows), byValue).ref, 'b')
+
+  const ambiguous = { code: 'AMBIGUOUS_TARGET' }
+  assert.throws(() => refind(row('자료18', ''), tree(...rows)), ambiguous)
+  assert.throws(() => refind(row('자료18', ''), tree(...rows, row('자료18', 'd')), byValue), ambiguous)
+  assert.throws(() => refind(row('자료20', ''), tree(...rows), byValue), ambiguous)
+  assert.throws(() => refind(row('', ''), tree(row('', 'a'), ...rows), byValue), ambiguous)
+  assert.throws(() => refind(row(undefined, ''), tree(row(undefined, 'a'), ...rows), byValue), ambiguous)
+  const secret = row('자료18', 'b', { secure: true })
+  assert.throws(() => refind(secret, tree(secret, rows[0]!), byValue), ambiguous)
+})
+
 test('T03 조작할 수 없는 글자는 따로 보내고 다음에는 바뀐 것만 보낸다', async () => {
   const { driver, observe } = setup()
   driver.texts = ['식은 12', '표준']

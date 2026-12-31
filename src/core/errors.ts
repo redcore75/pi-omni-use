@@ -5,7 +5,8 @@ export const NEXT = {
   STALE_OBSERVATION: 'Call cu_observe again and use its IDs.',
   AMBIGUOUS_TARGET: 'Check the candidates with cu_observe and choose a distinct element.',
   TARGET_NOT_READY: 'Wait with cu_wait or call cu_observe again.',
-  OUT_OF_BOUNDS: 'Call cu_observe again.',
+  OUT_OF_BOUNDS:
+    'The spot is cut off at the edge of the window. Call cu_act with action "scroll", the same elementId, amount 3 and direction "down" (if it is at the bottom), then call cu_observe and try again.',
   OBSERVATION_INCOMPLETE: 'Observe again with a narrower query.',
   CAPTURE_FAILED: 'Observe with mode structure.',
   TEXT_MISMATCH: 'Check the current value. Do not type the whole text again.',

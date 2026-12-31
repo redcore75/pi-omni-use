@@ -57,6 +57,18 @@ export function screenPoint(at: Rect | Point | undefined, window: Rect): Point |
   return { x: Math.round(window.x + at.x), y: Math.round(window.y + at.y) }
 }
 
+/** 창 테두리로 동작할 수 있는 폭. 여기를 두 번 누르면 macOS는 창을 늘린다(G22) */
+const EDGE = 5
+
+/** 드라이버는 요소의 중심을 누른다. 창 끝에 걸친 요소의 중심이 테두리에 닿으면 거부한다. 좌표를 모르면 막지 않는다 */
+export function assertClickable(rect: Rect | undefined, window: Rect): void {
+  if (!rect || rect.unit !== window.unit || rect.width <= 0 || rect.height <= 0) return
+  const x = rect.x + rect.width / 2 - window.x
+  const y = rect.y + rect.height / 2 - window.y
+  const inside = x >= EDGE && y >= EDGE && x <= window.width - EDGE && y <= window.height - EDGE
+  if (!inside) throw new CuError('OUT_OF_BOUNDS')
+}
+
 function assertInside(point: Point, window: Rect): void {
   const inside = point.x >= 0 && point.y >= 0 && point.x < window.width && point.y < window.height
   if (!inside || !Number.isFinite(point.x + point.y)) throw new CuError('OUT_OF_BOUNDS')

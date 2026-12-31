@@ -378,6 +378,39 @@ test('보내기 직전에 취소하면 보내지 않는다', async () => {
   const result = await f.act({ action: 'click', observationId: id, elementId: el('저장') }, AbortSignal.abort())
   assert.equal(result.delivery, 'not_sent')
   assert.equal(f.driver.sent.length, 0)
+  // 화면 문제로 안내하지 않는다
+  assert.deepEqual([f.controller.run?.state, f.controller.run?.stateReason], ['PAUSED', 'user'])
+})
+
+test('T11 화면을 쓸 수 없어 보내지 못했으면 취소가 아니라 화면 문제로 멈춘다', async () => {
+  const f = await running()
+  const { id, el } = await f.look()
+  f.driver.onAct = () => ({ delivery: 'not_sent', errorCode: 'SESSION_UNAVAILABLE' })
+  await f.act({ action: 'click', observationId: id, elementId: el('저장') })
+  assert.deepEqual([f.controller.run?.state, f.controller.run?.stateReason], ['PAUSED', 'SESSION_UNAVAILABLE'])
+})
+
+test('T14, T27-02 이름 없는 행은 값을 보여 주며 묻고 그 행만 누른다', async () => {
+  const f = await running({ answers: [true, true, true, true] })
+  f.driver.onAct = () => {}
+  f.driver.nodes = ['자료17', '자료18', '자료19', '자료20'].map((value) =>
+    button('', { role: 'textfield', ref: `r-${value}`, value }),
+  )
+  const pick = async (value: string) => {
+    const { id, seen } = await f.look()
+    return { observationId: id, elementId: seen.elements.find((e: { value?: string }) => e.value === value).id }
+  }
+  // 다른 행을 차례로 누르는 것은 같은 조작의 반복이 아니다
+  for (const value of ['자료18', '자료17', '자료19', '자료20']) {
+    await f.act({ action: 'click', ...(await pick(value)) })
+    assert.deepEqual(f.driver.sent.at(-1)?.request, { kind: 'click', at: { ref: `r-${value}` } })
+    assert.match(f.asked.at(-1)!, new RegExp(`"${value}"`))
+  }
+  assert.equal(f.driver.sent.length, 4)
+
+  const typed = await f.act({ action: 'type', text: '가', ...(await pick('자료18')) })
+  assert.deepEqual([typed.delivery, typed.error], ['not_sent', 'AMBIGUOUS_TARGET'])
+  assert.equal(f.driver.sent.length, 4)
 })
 
 test('형식이 틀린 호출이 3번 이어지면 멈춘다', async () => {
@@ -465,4 +498,66 @@ test('요소는 그대로이고 글자만 바뀌어도 조작이 통한 것으�
   const again = await f.look()
   const nothing = await f.act({ action: 'click', observationId: again.id, elementId: again.el('저장') })
   assert.match(nothing.note, /may still have worked/)
+})
+
+test('T27-12 실제 마우스로는 창 가장자리에 걸친 요소를 누르지 않고 스크롤하게 한다', async () => {
+  const row = (name: string, y: number) =>
+    button(name, { bounds: { x: 100, y, width: 100, height: 20, unit: 'pixel' as const } })
+  // 창은 (50, 40)에서 800x600이라 아래 끝이 640이다
+  const edge = row('끝 행', 629)
+  const inside = row('안쪽 행', 600)
+  const setup = async (physicalInput: boolean) => {
+    const f = await running({ answers: [true] }, { physicalInput })
+    f.driver.nodes = [edge, inside, row('삭제', 629), button('좌표 없음')]
+    return f
+  }
+  const f = await setup(true)
+  const go = async (
+    action: 'click' | 'double_click' | 'right_click' | 'drag' | 'scroll',
+    name: string,
+    to?: string,
+  ) => {
+    const { id, el } = await f.look()
+    return f.act({
+      action,
+      observationId: id,
+      elementId: el(name),
+      ...(to ? { toElementId: el(to) } : {}),
+      ...(action === 'scroll' ? { direction: 'down', amount: 3 } : {}),
+    })
+  }
+  for (const [action, name, to] of [
+    ['click', '끝 행'],
+    ['double_click', '끝 행'],
+    ['right_click', '끝 행'],
+    ['drag', '안쪽 행', '끝 행'],
+    ['click', '삭제'],
+  ] as const) {
+    const result = await go(action, name, to)
+    assert.deepEqual([result.delivery, result.error], ['not_sent', 'OUT_OF_BOUNDS'], `${action} ${name}`)
+    assert.match(result.next, /scroll/i)
+  }
+  assert.deepEqual([f.driver.sent.length, f.asked.length], [0, 0])
+  for (const [action, name] of [
+    ['scroll', '끝 행'],
+    ['double_click', '안쪽 행'],
+    ['click', '좌표 없음'],
+  ] as const) {
+    await go(action, name)
+    assert.equal(f.driver.sent.at(-1)?.request.kind, action)
+  }
+  assert.equal(f.driver.sent.length, 3)
+
+  // 실제 마우스를 쓰지 않으면 좌표를 누르지 않는다
+  const quiet = await setup(false)
+  const { id, el } = await quiet.look()
+  await quiet.act({ action: 'click', observationId: id, elementId: el('끝 행') })
+  assert.equal(quiet.driver.sent.length, 1)
+
+  // 관측한 뒤 창이 줄어 가장자리에 걸리면 보내기 직전에 막는다
+  const late = await setup(true)
+  const seen = await late.look()
+  late.driver.windows[0]!.bounds.height = 572
+  const result = await late.act({ action: 'click', observationId: seen.id, elementId: seen.el('안쪽 행') })
+  assert.deepEqual([result.error, late.driver.sent.length], ['OUT_OF_BOUNDS', 0])
 })

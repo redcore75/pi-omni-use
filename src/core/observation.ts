@@ -265,10 +265,15 @@ export class ObservationTracker {
   }
 }
 
-/** 새 트리에서 같은 요소를 다시 찾는다. 하나로 정해지지 않으면 조작하지 않는다. */
-export function refind(node: TreeNode, tree: Tree): TreeNode {
-  const found = tree.nodes.filter((n) => identity(n) === identity(node))
-  if (found.length > 1) throw new CuError('AMBIGUOUS_TARGET')
+/**
+ * 새 트리에서 같은 요소를 다시 찾는다. 하나로 정해지지 않으면 조작하지 않는다.
+ * 목록의 행은 이름이 없고 글자가 값에만 있을 수 있다(G21). `byValue`이면 여럿일 때 관측한 값으로 좁힌다.
+ */
+export function refind(node: TreeNode, tree: Tree, { byValue = false } = {}): TreeNode {
+  const alike = tree.nodes.filter((n) => identity(n) === identity(node))
+  const narrow = byValue && alike.length > 1 && !node.secure && node.value?.trim()
+  const found = narrow ? alike.filter((n) => !n.secure && n.value === node.value) : alike
+  if (alike.length > 1 && found.length !== 1) throw new CuError('AMBIGUOUS_TARGET')
   const only = found[0]
   if (!only) throw new CuError(tree.complete ? 'STALE_OBSERVATION' : 'OBSERVATION_INCOMPLETE')
   if (!only.visible || !only.enabled) throw new CuError('TARGET_NOT_READY')
