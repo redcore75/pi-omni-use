@@ -561,3 +561,24 @@ test('T27-12 실제 마우스로는 창 가장자리에 걸친 요소를 누르�
   const result = await late.act({ action: 'click', observationId: seen.id, elementId: seen.el('안쪽 행') })
   assert.deepEqual([result.error, late.driver.sent.length], ['OUT_OF_BOUNDS', 0])
 })
+
+test('대상 없이 스크롤하면 묻거나 보내지 않고 무엇을 넣을지 알려 준다', async () => {
+  const f = await running()
+  f.deps.isSensitive = () => true
+  const { id, el } = await f.look()
+  const bare = await f.act({ action: 'scroll', observationId: id, direction: 'down', amount: 3 })
+  assert.deepEqual([bare.delivery, bare.error], ['not_sent', 'INVALID_ARGS'])
+  assert.match(bare.detail, /missing elementId/)
+  assert.doesNotMatch(bare.detail, /missing.*direction/)
+  assert.deepEqual([f.asked.length, f.driver.sent.length], [0, 0])
+
+  f.deps.isSensitive = () => false
+  f.controller.newTurn()
+  await f.act({ action: 'scroll', observationId: id, elementId: el('본문'), direction: 'down', amount: 3 })
+  assert.deepEqual(f.driver.sent[0]?.request, { kind: 'scroll', direction: 'down', amount: 3, ref: 'r-본문' })
+
+  // 모델은 양을 자주 빠뜨린다. 되돌릴 수 있는 조작이라 기본값을 쓴다
+  const next = await f.look()
+  await f.act({ action: 'scroll', observationId: next.id, elementId: next.el('본문'), direction: 'up' })
+  assert.deepEqual(f.driver.sent[1]?.request, { kind: 'scroll', direction: 'up', amount: 3, ref: 'r-본문' })
+})

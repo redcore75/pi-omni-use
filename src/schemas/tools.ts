@@ -52,7 +52,7 @@ export const ActParams = Type.Object({
   ),
   direction: Type.Optional(Type.Enum(['up', 'down', 'left', 'right'], { description: 'Only for scroll.' })),
   amount: Type.Optional(
-    Type.Integer({ minimum: 1, maximum: 10, description: 'Required for scroll: total number of steps.' }),
+    Type.Integer({ minimum: 1, maximum: 10, description: 'Only for scroll: number of steps. Default 3.' }),
   ),
   windowId: Type.Optional(Type.String({ description: 'For focus_window.' })),
   appId: Type.Optional(Type.String({ description: 'For open_app: the target app ID.' })),

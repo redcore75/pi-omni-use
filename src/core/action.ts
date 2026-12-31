@@ -187,7 +187,9 @@ function checkArgs(args: ActArgs): void {
     case 'key':
       return need(args.keys, 'keys')
     case 'scroll':
-      return need(args.direction && args.amount && !args.box, 'elementId, direction and amount, not box')
+      need(!args.box, 'elementId, not box')
+      need(args.elementId, 'one more argument: missing elementId. Use the ID of any item inside the list to scroll')
+      return need(args.direction, 'one more argument: missing direction (up, down, left or right)')
     case 'drag':
       return need(start === 1 && end === 1, 'elementId and toElementId')
     case 'focus_window':
@@ -289,6 +291,8 @@ async function askIfNeeded(
 }
 
 const MAX_SHOWN = 80
+/** 모델이 스크롤 양을 빠뜨렸을 때 쓰는 값 */
+const SCROLL_STEPS = 3
 
 /** 되풀이해도 바뀌는 것이 없는 조작 */
 const HARMLESS = new Set(['scroll', 'focus_window', 'open_app'])
@@ -362,7 +366,7 @@ function toRequest(args: ActArgs, at: { from: Place | undefined; to: Place | und
     case 'key':
       return { kind: 'key', keys: must(args.keys).toLowerCase() }
     case 'scroll':
-      return { kind: 'scroll', direction: must(args.direction), amount: must(args.amount), ...element }
+      return { kind: 'scroll', direction: must(args.direction), amount: args.amount ?? SCROLL_STEPS, ...element }
     case 'drag':
       return { kind: 'drag', from: must(at.from), to: must(at.to) }
     case 'focus_window':

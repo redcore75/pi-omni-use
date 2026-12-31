@@ -45,7 +45,7 @@ const ACT = `Do one action on the latest observation, then read the result befor
 - click, double_click, right_click: elementId
 - type: elementId, text
 - key: keys (keyboard shortcuts and single keys)
-- scroll: elementId, direction, amount
+- scroll: elementId of any item inside the area, direction, optional amount
 - drag: elementId, toElementId
 - focus_window: windowId
 - open_app: appId, no observationId
