@@ -44,6 +44,19 @@ export function rectCenterToWindowPoint(rect: Rect, window: Rect): Point {
   return point
 }
 
+/** 조작할 자리를 사용자에게 보일 화면 좌표. 알 수 없거나 창 밖이면 없다 */
+export function screenPoint(at: Rect | Point | undefined, window: Rect): Point | undefined {
+  if (!at) return undefined
+  if ('width' in at) {
+    if (at.unit !== window.unit || at.width <= 0 || at.height <= 0) return undefined
+    const x = Math.round(at.x + at.width / 2)
+    const y = Math.round(at.y + at.height / 2)
+    const inside = x >= window.x && y >= window.y && x < window.x + window.width && y < window.y + window.height
+    return inside ? { x, y } : undefined
+  }
+  return { x: Math.round(window.x + at.x), y: Math.round(window.y + at.y) }
+}
+
 function assertInside(point: Point, window: Rect): void {
   const inside = point.x >= 0 && point.y >= 0 && point.x < window.width && point.y < window.height
   if (!inside || !Number.isFinite(point.x + point.y)) throw new CuError('OUT_OF_BOUNDS')

@@ -4,7 +4,7 @@ import { type ActionContext, performAction } from './action.ts'
 import type { ImageTransform } from './coordinates.ts'
 import { CuError, type ErrorCode, NEXT } from './errors.ts'
 import { type Observation, ObservationTracker } from './observation.ts'
-import type { Capture, Clock, DesktopDriver, WindowInfo } from './ports.ts'
+import type { Capture, Clock, DesktopDriver, Point, WindowInfo } from './ports.ts'
 import { type Checkpoint, isEnded, type Run, type RunState, type RunStore, type SentAction } from './run.ts'
 
 const LEASE_MS = 30_000
@@ -42,6 +42,8 @@ export interface ControllerDeps {
   onState(run: Run): void
   /** 볼 창을 정할 때마다 부른다. 끝난 뒤에 화면을 읽고 조작한다 */
   onWindow?(windowId: string): Promise<void>
+  /** 조작을 보내기 직전에 누르거나 입력할 화면 좌표로 부른다 */
+  onPoint?(at: Point): Promise<void>
 }
 
 export interface StartInput {
@@ -97,7 +99,9 @@ export class Controller {
       this.#move('CANCELLED', 'lease')
       throw new Error('다른 Pi가 화면을 조작하고 있습니다.')
     }
-    return this.#announce()
+    const run = this.#announce()
+    await this.#showWindow(run)
+    return run
   }
 
   /** unknownResolved는 사용자가 미확정 조작의 결과를 확인해 준 경우에만 넘긴다 */
@@ -130,7 +134,9 @@ export class Controller {
       store.releaseLease(runId, this.#epoch)
       throw new Error('실행 상태가 바뀌었습니다. 다시 시도하세요.')
     }
-    return this.#announce()
+    const now = this.#announce()
+    await this.#showWindow(now)
+    return now
   }
 
   pause(reason: string): void {
@@ -428,7 +434,16 @@ export class Controller {
       approve: (r) =>
         ask('이 조작을 허용할까요?', `창: ${r.window}\n조작: ${r.action}\n영향: ${r.effect}`, r.timeoutMs),
       observe: async () => (await this.#look(run, 'structure')).observation,
+      ...(this.#d.onPoint ? { onPoint: this.#d.onPoint } : {}),
     }
+  }
+
+  /** 모델이 화면을 보기 전에 어느 창을 조작할지 먼저 보인다. 창이 없거나 읽지 못하면 다음 관측에서 처리한다 */
+  async #showWindow(run: Run): Promise<void> {
+    if (!this.#d.onWindow) return
+    const windows = await this.#d.driver.listWindows(run.targetId, { deadlineMs: QUERY_MS }).catch(() => [])
+    const window = pickWindow(windows, undefined)
+    if (window) await this.#d.onWindow(window.id)
   }
 
   async #checkSession(): Promise<void> {

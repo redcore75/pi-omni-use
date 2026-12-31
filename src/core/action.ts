@@ -1,9 +1,9 @@
 import type { ActArgs } from '../schemas/tools.ts'
-import { boxCenterToWindowPoint, type Box } from './coordinates.ts'
+import { boxCenterToWindowPoint, type Box, screenPoint } from './coordinates.ts'
 import { CuError, type ErrorCode, isErrorCode } from './errors.ts'
 import { type Observation, refind } from './observation.ts'
 import { decide } from './policy.ts'
-import type { ActionRequest, Clock, DesktopDriver, Place, Tree, TreeNode, WindowInfo } from './ports.ts'
+import type { ActionRequest, Clock, DesktopDriver, Place, Point, Tree, TreeNode, WindowInfo } from './ports.ts'
 import type { ActionStatus, Run, RunStore, SentAction } from './run.ts'
 
 const ACTION_MS = 10_000
@@ -35,6 +35,8 @@ export interface ActionContext {
   approve(request: { window: string; action: string; effect: string; timeoutMs: number }): Promise<boolean | undefined>
   /** 새 화면을 읽어 최신 관측으로 만든다 */
   observe(): Promise<Observation>
+  /** 보내기 직전에 누르거나 입력할 화면 좌표를 알린다 */
+  onPoint?(at: Point): Promise<void>
 }
 
 export interface ActionOutcome {
@@ -106,6 +108,11 @@ export async function performAction(args: ActArgs, ctx: ActionContext): Promise<
   }
   let request: ActionRequest | undefined
   try {
+    // 화살표가 움직이는 동안 화면이 바뀔 수 있으므로 다시 확인하기 전에 가리킨다
+    const from = place?.from
+    const spot = from && 'windowPoint' in from ? from.windowPoint : nodes[0]?.bounds
+    const at = before && screenPoint(spot, before.window.bounds)
+    if (at) await ctx.onPoint?.(at)
     if (before && place) request = await recheck(args, ctx, before, nodes, place, approvalId !== undefined)
     if (ctx.signal?.aborted) return notSent('SESSION_UNAVAILABLE')
   } catch (error) {

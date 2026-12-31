@@ -4,12 +4,14 @@ import type { Socket } from 'node:net'
 import { join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
-import type { ControlIndicator } from '../core/ports.ts'
+import type { ControlIndicator, Point } from '../core/ports.ts'
 
 const SCRIPT = fileURLToPath(new URL('./windows-indicator.ps1', import.meta.url))
 const POWERSHELL = join(process.env.SystemRoot ?? 'C:\\Windows', 'System32\\WindowsPowerShell\\v1.0\\powershell.exe')
 const START_MS = 15_000
 const STOP_MS = 5000
+/** 화살표가 도착해 눈에 띌 때까지. windows-indicator.ps1의 GlideMs보다 길어야 한다 */
+const POINT_MS = 450
 
 function run(args: string[]): ChildProcess {
   return spawn(POWERSHELL, ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-STA', '-File', SCRIPT, ...args], {
@@ -84,6 +86,12 @@ export class Indicator {
     this.#child.stdin?.write(`${window}\n`)
   }
 
+  /** 화살표를 화면 좌표로 옮긴다 */
+  async point({ x, y }: Point): Promise<void> {
+    this.#child.stdin?.write(`${x} ${y}\n`)
+    await sleep(POINT_MS)
+  }
+
   /** 테두리를 지우고 커서를 되돌린다. 되돌리지 못했으면 false */
   async stop(): Promise<boolean> {
     this.#stopping = true
@@ -121,6 +129,11 @@ export class WindowsIndicator implements ControlIndicator {
     if (indicator && this.#current === current) this.#current = undefined
     if (!this.#warned) this.#warn('빨간 테두리와 커서를 표시하지 못했습니다. 실행은 계속합니다.')
     this.#warned = true
+  }
+
+  async point(at: Point): Promise<void> {
+    const indicator = await this.#current
+    if (indicator && !indicator.ended) await indicator.point(at)
   }
 
   hide(): Promise<void> {

@@ -111,5 +111,7 @@ export interface Clock {
 export interface ControlIndicator {
   /** 표시가 뜨거나 표시할 수 없다고 정해지면 끝난다. 예외를 던지지 않는다 */
   show(windowId: string): Promise<void>
+  /** 누르거나 입력할 자리를 가리킨다. 실제 마우스는 움직이지 않는다. 좌표는 화면 기준이고 예외를 던지지 않는다 */
+  point(at: Point): Promise<void>
   hide(): Promise<void>
 }

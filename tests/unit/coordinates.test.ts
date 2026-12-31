@@ -1,6 +1,11 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { boxCenterToWindowPoint, type ImageTransform, rectCenterToWindowPoint } from '../../src/core/coordinates.ts'
+import {
+  boxCenterToWindowPoint,
+  type ImageTransform,
+  rectCenterToWindowPoint,
+  screenPoint,
+} from '../../src/core/coordinates.ts'
 
 const view = (scale: number, unit: 'pixel' | 'point', width = 800, height = 600): ImageTransform => ({
   cropPx: { x: 0, y: 0, width: width * scale, height: height * scale },
@@ -44,4 +49,14 @@ test('요소 중심은 음수 화면 좌표에서도 창 기준으로 바뀌고 
   assert.throws(() => rectCenterToWindowPoint({ x: -1100, y: 130, width: 2, height: 2, unit: 'point' }, window), {
     code: 'OUT_OF_BOUNDS',
   })
+})
+
+test('가리킬 화면 좌표는 요소의 가운데이며 창 밖이거나 크기가 없으면 가리키지 않는다', () => {
+  const window = { x: -1200, y: 30, width: 800, height: 600, unit: 'pixel' as const }
+  const rect = (x: number, width: number) => ({ x, y: 40, width, height: 20, unit: 'pixel' as const })
+  assert.deepEqual(screenPoint(rect(-1100, 10), window), { x: -1095, y: 50 })
+  assert.deepEqual(screenPoint({ x: 5, y: 6 }, window), { x: -1195, y: 36 })
+  assert.equal(screenPoint(rect(0, 10), window), undefined)
+  assert.equal(screenPoint(rect(-1100, 0), window), undefined)
+  assert.equal(screenPoint(undefined, window), undefined)
 })

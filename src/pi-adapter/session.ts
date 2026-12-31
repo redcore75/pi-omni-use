@@ -159,6 +159,7 @@ export class Session {
         }
       },
       onState: (run) => this.#onState(run),
+      onPoint: async (at) => this.#indicator?.point(at),
       onWindow: async (windowId) => {
         if (this.controller?.run?.state === 'RUNNING') await this.#indicator?.show(windowId)
         // 켜는 동안 멈췄으면 남기지 않는다

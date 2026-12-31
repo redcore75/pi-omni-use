@@ -395,6 +395,7 @@ test(
     const indicator = await Indicator.start({ pid: process.pid }, { hidden: true })
     assert.ok(indicator)
     indicator.follow('0')
+    await indicator.point({ x: 1, y: 1 })
     assert.equal(indicator.ended, false)
     assert.equal(await indicator.stop(), true)
   },

@@ -44,6 +44,7 @@ async function setup(
   const marks: string[] = []
   const indicator = {
     show: async (windowId: string) => void marks.push(`show ${windowId}`),
+    point: async () => void marks.push('point'),
     hide: async () => void marks.push('hide'),
   }
   driver.onAct = () => void marks.push('act')
@@ -261,9 +262,24 @@ const ONE_PIXEL = Buffer.from(
 )
 
 test('제어 중 표시는 입력보다 먼저 켜지고 끝나면 꺼진다', async (t) => {
-  const f = await setup(t, [observe(), press('저장'), finish(), fauxAssistantMessage('끝')])
+  let marksAtFirstCall = 0
+  const first: FauxResponseStep = () => {
+    marksAtFirstCall = f.marks.length
+    return observe()
+  }
+  const f: Awaited<ReturnType<typeof setup>> = await setup(t, [
+    first,
+    press('저장'),
+    finish(),
+    fauxAssistantMessage('끝'),
+  ])
+  f.driver.nodes = f.driver.nodes.map((n) => ({
+    ...n,
+    bounds: { ...f.driver.windows[0]!.bounds, width: 10, height: 10 },
+  }))
   await f.command('/cu-start 저장')
   assert.match(f.marks[0] ?? '', /^show /)
-  assert.ok(f.marks.indexOf('act') > 0)
+  assert.equal(marksAtFirstCall, 1, '모델이 화면을 보기 전에 켜진다')
+  assert.equal(f.marks[f.marks.indexOf('act') - 1], 'point', '누르기 직전에 자리를 가리킨다')
   assert.equal(f.marks.at(-1), 'hide')
 })
