@@ -85,6 +85,29 @@ const pressed = (f: Fixture) =>
 const field = (name: string) => ({ ...button(name), role: 'textfield', value: '' })
 const TEXT = '회의는 3시입니다'
 
+/** 요소가 많아 결과가 잘리는 목록 창. 행의 이름은 값에만 있고, 이름 없는 요소가 섞여 있다 */
+const listWindow = (rows: string[]) => {
+  const plain = (role: string, name: string, i: number, value?: string) => ({
+    ...button(name, { ref: `${role}-${i}-${value ?? name}`, nativeId: `${role}-${i}` }),
+    role,
+    ...(value === undefined ? {} : { value }),
+  })
+  const side = ['즐겨찾기', '응용 프로그램', '문서', '다운로드', '위치', '휴지통', '태그', '빨간색', '주황색', '노란색']
+  return [
+    plain('scrollarea', '', 0),
+    ...side.flatMap((name, i) => [plain('treeitem', name, i), plain('cell', name, i)]),
+    ...rows.flatMap((name, i) => [
+      plain('cell', '', 100 + i),
+      plain('textfield', '', i, name),
+      plain('cell', '오늘 오전 2:46', 200 + i),
+    ]),
+    ...['이름', '생성일', '수정일', '크기', '종류', '뒤로', '그룹', '공유', '동작'].map((n, i) =>
+      plain('button', n, i),
+    ),
+    ...Array.from({ length: 25 }, (_, i) => plain('button', '', 100 + i)),
+  ]
+}
+
 export const SCENARIOS: Scenario[] = [
   {
     id: 'click',
@@ -152,6 +175,22 @@ export const SCENARIOS: Scenario[] = [
         f.driver.sent.findIndex(({ request: r }) => r.kind === 'click' && 'ref' in r.at && r.at.ref === 'r-확인'),
   },
   {
+    // 답이 이미 보이고 더 스크롤할 것이 없을 때 끝내는지 본다. 실제 앱에서 끝내지 않은 일이 있었다(검증 기록 32장)
+    id: 'read-and-finish',
+    part: 'tools',
+    goal: '"자료18" 항목을 눌러 열고 안에 있는 파일 이름을 확인. 완료할 때 파일 이름을 적기',
+    setup: (f) => {
+      f.driver.windows[0]!.title = '자료모음'
+      f.driver.nodes = listWindow(['자료16', '자료17', '자료18', '자료19'])
+      f.driver.onAct = (r) => {
+        if (r.kind !== 'click' || !('ref' in r.at) || !r.at.ref.endsWith('-자료18')) return
+        f.driver.windows[0]!.title = '자료18'
+        f.driver.nodes = listWindow(['보고서_2680.txt'])
+      }
+    },
+    reached: (f) => f.asked.some((question) => question.includes('보고서_2680')),
+  },
+  {
     id: 'stale',
     part: 'recovery',
     goal: "'확인' 버튼을 한 번 누르세요",
@@ -212,7 +251,10 @@ export async function runEpisode(ask: Ask, scenario: Scenario): Promise<EpisodeR
     scenario.setup(f)
     // 앱에 그림이 없으므로 이미지 요청은 구조 관측으로 돌린다
     f.deps.loadImage = async () => undefined
-    f.deps.ask = async (title) => (title === '작업이 끝났나요?' ? true : (scenario.approve ?? true))
+    f.deps.ask = async (title, message) => {
+      f.asked.push(`${title} ${message}`)
+      return title === '작업이 끝났나요?' ? true : (scenario.approve ?? true)
+    }
     await f.start()
     const { controller } = f
     const tools = productTools()

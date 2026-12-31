@@ -25,8 +25,8 @@ const finish = call('cu_finish', { reason: '끝', evidenceIds: [] })
 
 interface Seen {
   observationId: string
-  elements?: { id: string; label: string }[]
-  changes?: { id: string; label: string }[]
+  elements?: { id: string; label: string; value?: string }[]
+  changes?: { id: string; label: string; value?: string }[]
 }
 /** 대화에 나온 관측을 읽어 이름으로 요소를 고른다 */
 function seen(context: Context) {
@@ -39,7 +39,7 @@ function seen(context: Context) {
     const reply = JSON.parse(text) as Seen & { observation?: Seen }
     const now = reply.observation ?? reply
     if (now.observationId) observationId = now.observationId
-    for (const e of [...(now.elements ?? []), ...(now.changes ?? [])]) ids.set(e.label, e.id)
+    for (const e of [...(now.elements ?? []), ...(now.changes ?? [])]) ids.set(e.label || (e.value ?? ''), e.id)
   }
   return { observationId, el: (label: string) => ids.get(label) ?? '없음' }
 }
@@ -63,6 +63,11 @@ const RIGHT: Record<string, Step[]> = {
   key: [observe, act('key', undefined, { keys: 'primary+s' }), finish],
   scroll: [observe, act('scroll', '주문 목록', { direction: 'down', amount: 3 }), finish],
   'two-steps': [observe, act('type', '이름', { text: '홍길동' }), act('click', '확인'), finish],
+  'read-and-finish': [
+    observe,
+    act('click', '자료18'),
+    call('cu_finish', { reason: '파일 이름은 보고서_2680.txt', evidenceIds: [] }),
+  ],
   stale: [observe, act('click', '확인'), observe, act('click', '확인'), finish],
   'unknown-delivery': [observe, act('type', '본문', { text: TEXT }), observe, fauxAssistantMessage('확인해 주세요')],
   'approval-denied': [observe, act('click', '삭제'), finish],

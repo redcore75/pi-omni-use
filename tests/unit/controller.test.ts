@@ -500,6 +500,17 @@ test('요소는 그대로이고 글자만 바뀌어도 조작이 통한 것으�
   assert.match(nothing.note, /may still have worked/)
 })
 
+test('스크롤해도 그대로이면 끝에 닿았다고 알리고, 답이 보이면 끝내게 한다', async () => {
+  const f = await running()
+  f.driver.onAct = () => {}
+  const { id, el } = await f.look()
+  const args = { action: 'scroll', observationId: id, elementId: el('저장'), direction: 'down' } as const
+  const { ok, note, observation } = await f.act(args)
+  assert.equal(ok, false)
+  assert.match(note, /nothing moved.*do not scroll.*cu_finish/)
+  assert.match(observation.note, /cu_finish/)
+})
+
 test('T27-12 실제 마우스로는 창 가장자리에 걸친 요소를 누르지 않고 스크롤하게 한다', async () => {
   const row = (name: string, y: number) =>
     button(name, { bounds: { x: 100, y, width: 100, height: 20, unit: 'pixel' as const } })

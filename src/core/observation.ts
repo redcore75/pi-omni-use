@@ -31,7 +31,8 @@ const MAX_TEXTS = 15
 /** 요소를 밀어내지 않도록 글자에 쓰는 몫 */
 const TEXT_SHARE = 0.15
 /** 빈 변경분만 보내면 모델이 요소가 없는 화면으로 읽는다 */
-export const SAME_ELEMENTS = 'Elements are the same as in the previous observation. Keep using their IDs.'
+export const SAME_ELEMENTS =
+  'Elements are the same as in the previous observation. Keep using their IDs. If they already show what the goal asks for, call cu_finish.'
 const clip = (text: string) => (text.length > MAX_LABEL ? `${text.slice(0, MAX_LABEL - 1)}…` : text)
 
 /** 바뀔 수 있는 값, 좌표, 순번은 신원에 쓰지 않는다 */

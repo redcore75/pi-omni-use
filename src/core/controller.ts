@@ -55,6 +55,11 @@ export interface StartInput {
   environment: 'local' | 'docker'
 }
 
+export const NO_CHANGE = 'Sent, but no change was found. It may still have worked. Check before doing it again.'
+/** 끝에 닿은 줄 모르면 모델이 스크롤을 되풀이하며 끝내지 않는다 */
+export const NOT_MOVED =
+  'Sent, but nothing moved. This area most likely has nothing more in that direction, so do not scroll it that way again. If the screen already shows what the goal asks for, call cu_finish.'
+
 /** 실행 상태를 바꾸는 유일한 곳. 한 Pi 세션에 하나 */
 export class Controller {
   readonly #d: ControllerDeps
@@ -261,9 +266,7 @@ export class Controller {
           actionId: outcome.actionId,
           delivery: outcome.delivery,
           ...(error ? { error, next: NEXT[error] } : {}),
-          ...(outcome.status === 'FAILED' && !error
-            ? { note: 'Sent, but no change was found. It may still have worked. Check before doing it again.' }
-            : {}),
+          ...(outcome.status === 'FAILED' && !error ? { note: args.action === 'scroll' ? NOT_MOVED : NO_CHANGE } : {}),
           ...(after ? { observation: this.#mustTracker().render(after) } : {}),
         },
       }

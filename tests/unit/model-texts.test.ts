@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import type { ExtensionAPI } from '@earendil-works/pi-coding-agent'
+import { NO_CHANGE, NOT_MOVED } from '../../src/core/controller.ts'
 import { NEXT } from '../../src/core/errors.ts'
 import { SAME_ELEMENTS } from '../../src/core/observation.ts'
 import { KEYS } from '../../src/core/policy.ts'
@@ -17,7 +18,15 @@ registerTools(recorder as unknown as ExtensionAPI, {} as ToolHandlers)
 const sent = JSON.stringify(tools)
 
 test('모델이 읽는 문구는 영어다(DEC-207)', () => {
-  const texts = [sent, JSON.stringify(NEXT), SAME_ELEMENTS, startMessage('goal', 'app'), resumeMessage('{}')]
+  const texts = [
+    sent,
+    JSON.stringify(NEXT),
+    SAME_ELEMENTS,
+    NO_CHANGE,
+    NOT_MOVED,
+    startMessage('goal', 'app'),
+    resumeMessage('{}'),
+  ]
   for (const text of texts) assert.doesNotMatch(text, /[가-힣]/)
 })
 
