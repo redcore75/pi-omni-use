@@ -23,6 +23,16 @@ public static class Native {
   [DllImport("user32.dll")] public static extern IntPtr GetFocus();
   [DllImport("user32.dll")] public static extern void mouse_event(uint flags, int x, int y, uint data, UIntPtr extra);
   [DllImport("user32.dll")] public static extern void keybd_event(byte key, byte scan, uint flags, UIntPtr extra);
+  [DllImport("wtsapi32.dll", EntryPoint = "WTSQuerySessionInformationW")]
+  static extern bool WTSQuerySessionInformation(IntPtr server, int session, int kind, out IntPtr buffer, out int bytes);
+  [DllImport("wtsapi32.dll")] static extern void WTSFreeMemory(IntPtr buffer);
+  // WTSINFOEX.SessionFlags of this session: 0 locked, 1 unlocked, -1 unknown.
+  public static int SessionFlags() {
+    IntPtr buffer; int bytes;
+    if (!WTSQuerySessionInformation(IntPtr.Zero, -1, 25, out buffer, out bytes)) return -1;
+    try { return bytes >= 20 && Marshal.ReadInt32(buffer) == 1 ? Marshal.ReadInt32(buffer, 16) : -1; }
+    finally { WTSFreeMemory(buffer); }
+  }
   [DllImport("imm32.dll")] public static extern IntPtr ImmGetContext(IntPtr h);
   [DllImport("imm32.dll")] public static extern bool ImmReleaseContext(IntPtr h, IntPtr c);
   [DllImport("imm32.dll")] public static extern bool ImmGetConversionStatus(IntPtr c, out int mode, out int sentence);
@@ -193,6 +203,7 @@ function Write-State {
     visible = [Native]::IsWindowVisible($form.Handle)
     foreground = ([Native]::GetForegroundWindow() -eq $form.Handle)
     foregroundId = [Native]::GetForegroundWindow().ToInt64()
+    session = @{ 0 = 'locked'; 1 = 'unlocked' }[[Native]::SessionFlags()]
     dpi = [Native]::GetDpiForWindow($form.Handle)
     cursor = @{ x = $cursor.X; y = $cursor.Y }
     held = @(Test-Held)

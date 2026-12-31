@@ -19,7 +19,7 @@ export interface WindowInfo {
 
 export interface Capabilities {
   sessionReady: boolean
-  problem?: 'locked' | 'permission' | 'wayland' | 'no_desktop'
+  problem?: 'locked' | 'lock_unknown' | 'permission' | 'wayland' | 'no_desktop'
   actions: Record<ActionRequest['kind'], 'yes' | 'physical' | 'no'>
   canReleaseHeldInput: boolean
   canDetectUserInput: boolean

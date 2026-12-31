@@ -26,6 +26,7 @@ function adapter(t: TestContext): DesktopDriver {
     targets: [{ id: 'app', kind: 'desktop', app: { windows: { path: 'C:\\memo.exe' } } }],
     capturePath: () => join(dir, 'c.png'),
     imageSize: async () => ({ widthPx: 1, heightPx: 1 }),
+    screenLock: async () => 'unlocked',
   })
 }
 

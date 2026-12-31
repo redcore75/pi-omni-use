@@ -62,9 +62,13 @@ interface Faults {
   /** 바뀐 버튼을 이전 참조로 누른다 */
   ignoresStale?: boolean
   dropsText?: boolean
+  /** 화면 제어 입력을 거부한다 */
+  refusesType?: boolean
   leavesButton?: boolean
   clicksCover?: boolean
   showsPassword?: boolean
+  /** 암호란의 이름을 빼고 답한다 */
+  hidesPasswordName?: boolean
   captureOffset?: number
 }
 
@@ -130,7 +134,7 @@ class Fake implements Bench {
   #nodes(): (TreeNode & { id: string })[] {
     const nodes = LAYOUT.items.map((i) => ({
       ...{ id: i.id, ref: i.id === 'swap' ? `swap#${this.#swap}` : i.id, role: i.kind, enabled: true, visible: true },
-      name: i.id === 'swap' ? this.#swapText : i.text,
+      name: i.id === 'swap' ? this.#swapText : i.kind === 'password' && this.faults.hidesPasswordName ? '' : i.text,
       bounds: { ...this.#state.rects[i.id]!, unit: 'pixel' as const },
       ...(i.id === 'body' ? { value: this.#state.body } : {}),
       ...(i.kind === 'password' && !this.faults.showsPassword ? { secure: true } : {}),
@@ -173,6 +177,7 @@ class Fake implements Bench {
         return { delivery: id === 'slow' ? 'uncertain' : delivery }
       }
       case 'type':
+        if (this.faults.refusesType && physical) return no('TARGET_NOT_READY')
         s.body += (this.faults.dropsText ? request.text.slice(1) : request.text).replaceAll('\n', '\r\n')
         return { delivery: 'verified' }
       case 'scroll':
@@ -232,9 +237,13 @@ class Fake implements Bench {
         return { kind: 'no_answer' }
       },
       raw: async (args) => {
+        if (args[1] === 'type') {
+          const details = { check: 'process_focus', window_title: '다른 창' }
+          return JSON.stringify({ ok: false, error: { code: 'ACTION_FAILED', message: '거부', details } })
+        }
         if (args[0] !== 'snapshot') return ''
         const children = this.#nodes().map((n) => ({
-          ...{ name: n.name, role: n.role, ref_id: n.ref, states: n.secure ? ['secure'] : [] },
+          ...{ name: n.name, role: n.role, ref_id: n.ref, bounds: n.bounds, states: n.secure ? ['secure'] : [] },
           ...(n.id === 'password' && this.faults.showsPassword ? { value: LAYOUT.password } : {}),
         }))
         return JSON.stringify({ ok: true, data: { tree: { role: 'window', children } } })
@@ -296,6 +305,25 @@ test('고장 난 드라이버는 해당 항목에서 드러난다', async (t) =>
   }
 })
 
+test('이름 없는 암호란은 위치로 찾고, 암호로 표시됐을 때만 통과한다', async (t) => {
+  for (const showsPassword of [false, true]) {
+    const { findings } = await runChecks(fake(t, { hidesPasswordName: true, showsPassword }).trial(false), CHECKS)
+    const about = (name: string) => findings.find((f) => f.name.startsWith(name))
+    assert.equal(about('암호 입력란 구분')?.result, showsPassword ? 'fail' : 'pass')
+    assert.equal(about('구조 조회')?.result, showsPassword ? 'fail' : 'pass')
+    assert.match(about('암호 입력란 구분')!.detail, /같은 위치의 요소: role=password, .*이름 없음, 참조 있음$/)
+  }
+})
+
+test('화면 제어 입력이 거부되면 이유를 남기고 다른 창의 제목은 적지 않는다', async (t) => {
+  const { findings } = await runChecks(fake(t, { refusesType: true }).trial(true), CHECKS)
+  assert.deepEqual(failed(findings), ['D05'])
+  const reasons = findings.filter((f) => f.name.startsWith('거부 이유'))
+  assert.equal(reasons.length, 5)
+  assert.match(reasons[0]!.detail, /ACTION_FAILED: 거부 \{"check":"process_focus"\}$/)
+  assert.ok(!JSON.stringify(findings).includes('다른 창'))
+})
+
 test('시험 창을 닫으면 다음 조작을 보내지 않고 끝낸다', async (t) => {
   const f = fake(t)
   f.closeAfter = 12
@@ -352,6 +380,7 @@ test(
     assert.deepEqual([state.client.width, state.client.height], [LAYOUT.width, LAYOUT.height])
     assert.deepEqual(Object.keys(state.rects).sort(), LAYOUT.items.map((i) => i.id).sort())
     assert.deepEqual([state.keys, state.clicks, state.passwordChanged], [[], {}, false])
+    if (process.platform === 'win32') assert.match(String(state.session), /^(un)?locked$/)
     for (const name of ['swap-other', 'swap-same', 'reset'] as const) await window.command(name)
     await window.close()
     await assert.rejects(window.state(), WindowClosed)

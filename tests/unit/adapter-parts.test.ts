@@ -129,7 +129,7 @@ test('A-5 doctor는 실패 원인을 항목별로 구분하고 조치를 알려 
   assert.deepEqual(failing({ driver: new Error('막힘') }), ['드라이버', '화면'])
   assert.deepEqual(failing({ driver: { version: '2', expected: '1' } }), ['드라이버'])
   assert.deepEqual(failing({ storage: { path: 'x', freeBytes: 0, minFreeBytes: 1 } }), ['저장 공간'])
-  for (const problem of ['locked', 'permission', 'wayland', 'no_desktop'] as const) {
+  for (const problem of ['locked', 'lock_unknown', 'permission', 'wayland', 'no_desktop'] as const) {
     const checks = diagnose({ ...good, session: { ...session, sessionReady: false, problem } })
     assert.match(formatChecks(checks), /\[문제\] 화면:.*\n\s+조치:/, problem)
   }

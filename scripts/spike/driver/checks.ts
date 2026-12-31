@@ -92,12 +92,17 @@ function honest(result: ActionResult, happened: boolean): boolean {
   return true
 }
 
-const centerOf = (r: { x: number; y: number; width: number; height: number }) => ({
+type Rectangle = { x: number; y: number; width: number; height: number }
+const centerOf = (r: Rectangle) => ({
   x: r.x + r.width / 2,
   y: r.y + r.height / 2,
 })
 const distance = (a: { x: number; y: number }, b: { x: number; y: number }) =>
   Math.round(Math.hypot(a.x - b.x, a.y - b.y) * 10) / 10
+
+/** 테두리를 넣는지에 따라 크기가 조금 다를 수 있다 */
+const samePlace = (a: Rectangle, b: Rectangle) =>
+  Math.abs(a.width - b.width) <= 10 && Math.abs(a.height - b.height) <= 10 && distance(centerOf(a), centerOf(b)) <= 5
 
 /** 창 왼쪽 위 기준 좌표 */
 function windowPoint(state: TrialState, id: string, window: WindowInfo) {
@@ -135,13 +140,19 @@ export const CHECKS: Check[] = [
       const window = await trialWindow(t)
       report('창 목록', true, `${window.bounds.width}x${window.bounds.height} ${window.bounds.unit}`)
       const tree = await t.driver.getTree(window.id, query)
-      const missing = LAYOUT.items.filter((i) => !tree.nodes.some((n) => n.name === i.text)).map((i) => i.text)
+      // Windows는 암호란의 이름을 빼고 답한다. 제품은 이름이 아니라 secure로 판단하므로 위치로 찾는다(G10)
+      const area = state.rects.password!
+      const secure = tree.nodes.some(
+        (n) => n.secure && (n.name === label('password') || (!n.name && n.bounds && samePlace(n.bounds, area))),
+      )
+      const found = (i: { id: string; text: string }) =>
+        tree.nodes.some((n) => n.name === i.text) || (i.id === 'password' && secure)
+      const missing = LAYOUT.items.filter((i) => !found(i)).map((i) => i.text)
       const size = `요소 ${tree.nodes.length}개, complete=${tree.complete}`
       report('구조 조회', missing.length === 0, missing.length ? `없음: ${missing.join(', ')}. ${size}` : size)
 
       const text = await t.raw(['snapshot', '--window-id', window.id, '--max-depth', '50', '--include-bounds'])
-      const seen = describe(text, label('password'))
-      const secure = tree.nodes.some((n) => n.name === label('password') && n.secure)
+      const seen = describe(text, label('password'), area)
       report('암호 입력란 구분(G10)', secure, seen)
       report('암호 값이 응답에 없음', !text.includes(LAYOUT.password), '-i 없는 구조 조회 전체에서 검색')
 
@@ -218,10 +229,12 @@ export const CHECKS: Check[] = [
   {
     id: 'D05',
     async run(t, report) {
+      let refused = false
       const type = async (name: string, text: string, physical: boolean) => {
         const { window, ref } = await locate(t, label('body'))
         const { result, after } = await perform(t, window, { kind: 'type', text, ref }, physical, 30_000)
         const same = plain(after.body) === text
+        if (physical && !same && result.delivery === 'not_sent') refused = true
         const read = (await locate(t, label('body')).catch(() => undefined))?.node.value
         const back = read !== undefined && plain(read) === text ? '다시 읽은 값 같음' : '다시 읽은 값 다름'
         report(name, same, `${after.body.length}자 입력됨, ${back}. ${said(result)}`)
@@ -233,6 +246,7 @@ export const CHECKS: Check[] = [
           await type(`${name}(${mode(physical)})`, text, physical)
         }
       }
+      if (refused) await explainRefusal(t, report)
       if (!t.headed) return report('IME 켜짐과 꺼짐', 'skipped', '--headed 필요')
       for (const ime of ['native', 'alpha'] as const) {
         for (const [name, text] of TEXTS.slice(0, 2)) {
@@ -496,11 +510,79 @@ function find(text: string, name: string): Json | undefined {
   }
 }
 
-/** 값은 적지 않는다 */
-function describe(text: string, name: string): string {
+/** 이름이 없을 때 쓴다. 같은 자리의 요소를 모두 찾는다 */
+function findAt(text: string, rect: Rectangle): Json[] {
+  const found: Json[] = []
+  const visit = (node: unknown) => {
+    if (!isObject(node)) return
+    const { x, y, width, height } = isObject(node.bounds) ? node.bounds : {}
+    if ([x, y, width, height].every((n) => typeof n === 'number')) {
+      const b = { x: Number(x), y: Number(y), width: Number(width), height: Number(height) }
+      if (samePlace(b, rect)) found.push(node)
+    }
+    for (const child of Array.isArray(node.children) ? node.children : []) visit(child)
+  }
+  try {
+    visit((JSON.parse(text) as { data?: { tree?: unknown } }).data?.tree)
+  } catch {
+    return []
+  }
+  return found
+}
+
+/** 값과 예상하지 못한 이름은 적지 않는다 */
+function describe(text: string, name: string, rect: Rectangle): string {
+  const shape = (node: Json) =>
+    `role=${String(node.role)}, states=${JSON.stringify(node.states ?? [])}, 값 ${node.value === undefined ? '없음' : '있음'}`
   const node = find(text, name)
-  if (!node) return '요소를 찾지 못함'
-  return `role=${String(node.role)}, states=${JSON.stringify(node.states ?? [])}, 값 ${node.value === undefined ? '없음' : '있음'}`
+  if (node) return shape(node)
+  const placed = findAt(text, rect)
+  if (!placed.length) return '이름과 위치 어느 쪽으로도 요소를 찾지 못함'
+  const detail = (n: Json) => `${shape(n)}, 이름 ${n.name ? '다름' : '없음'}, 참조 ${n.ref_id ? '있음' : '없음'}`
+  return `이름으로 찾지 못함. 같은 위치의 요소: ${placed.map(detail).join(' / ')}`
+}
+
+/** 화면 제어 입력이 거부되면 준비 동작을 바꿔 가며 드라이버의 거부 이유를 기록한다 */
+async function explainRefusal(t: Trial, report: Report): Promise<void> {
+  const ways: [string, (ref: string, windowId: string) => Promise<unknown>][] = [
+    ['준비 없음', async () => {}],
+    ['focus-window 뒤', (_ref, id) => t.raw(['--headed', 'focus-window', '--window-id', id])],
+    ['focus 뒤', (ref) => t.raw(['--headed', 'focus', ref])],
+    ['화면 제어 클릭 뒤', (ref) => t.raw(['--headed', 'click', ref])],
+    ['시험 창이 스스로 활성화한 뒤', () => t.bench.command('focus-body')],
+  ]
+  for (const [name, prepare] of ways) {
+    await t.bench.command('reset')
+    const { window, ref } = await locate(t, label('body'))
+    const prepared = await prepare(ref, window.id)
+    const { foreground } = await t.bench.state()
+    const answer = await t.raw(['--headed', 'type', ref, '--stdin'], '시험')
+    const { body } = await t.bench.state()
+    const first = typeof prepared === 'string' ? `준비 ${reason(prepared)}. ` : ''
+    report(
+      `거부 이유: ${name}`,
+      'info',
+      `${first}시험 창이 맨 앞 ${foreground ? '예' : '아니요'}, ${body.length}자 입력됨. ${reason(answer)}`,
+    )
+  }
+}
+
+/** 드라이버 응답에서 이유만 고른다. 다른 창의 제목이나 값이 들어갈 수 있는 항목은 뺀다 */
+function reason(text: string): string {
+  const clean = (value: unknown): unknown => {
+    if (Array.isArray(value)) return value.map(clean)
+    if (!isObject(value)) return value
+    const kept = Object.entries(value).filter(([key]) => !/title|name|value|text|app|path/i.test(key))
+    return Object.fromEntries(kept.map(([key, v]) => [key, clean(v)]))
+  }
+  try {
+    const body = JSON.parse(text) as { ok?: unknown; error?: unknown }
+    if (body.ok === true) return '성공'
+    const error = isObject(body.error) ? body.error : {}
+    return `${String(error.code)}: ${String(error.message)} ${JSON.stringify(clean(error.details) ?? {})}`.slice(0, 700)
+  } catch {
+    return '응답을 읽지 못함'
+  }
 }
 
 /** 시험 창이 닫히면 다음 조작을 보내지 않고 끝낸다 */

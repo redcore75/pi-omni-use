@@ -13,6 +13,7 @@ import { homedir, release, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createInterface } from 'node:readline/promises'
 import { setTimeout as sleep } from 'node:timers/promises'
+import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
 import { pngSize } from '../../../src/adapters/desktop-local.ts'
 import { AgentDesktopDriver, bundledDriver, DRIVER_VERSION } from '../../../src/adapters/drivers/agent-desktop.ts'
@@ -36,6 +37,7 @@ const HELP = `드라이버 시험(A-3). 시험용 창을 띄우고 그 창만 �
 
 const ELEVATED = 'elevated'
 const MAC = process.platform === 'darwin'
+const WINDOWS = process.platform === 'win32'
 const LINUX = process.platform === 'linux'
 const query = { deadlineMs: 10_000 }
 
@@ -240,8 +242,8 @@ async function lockTrial(t: Trial, terminal: Terminal): Promise<Outcome> {
   try {
     for (const until = performance.now() + 45_000; performance.now() < until; await sleep(1000)) {
       const state = await t.bench.state()
-      // 잠기면 앞에 있는 창을 알 수 없다
-      const locked = state.foregroundId === 0
+      // Windows 10은 잠겨도 앞 창 번호가 0이 아닐 수 있어 OS의 잠금 상태를 먼저 본다
+      const locked = state.session ? state.session === 'locked' : state.foregroundId === 0
       const session = await t.driver.capabilities(query).then(
         (c) => c.problem ?? '정상',
         (error: unknown) => (error instanceof CuError ? error.code : '오류'),
@@ -253,18 +255,35 @@ async function lockTrial(t: Trial, terminal: Terminal): Promise<Outcome> {
       seen.add(line)
       if (!locked || clicked) continue
       clicked = true
+      // 터미널 대신 시험 창에 Enter를 누르면 저장 버튼이 눌릴 수 있어 보내기 직전의 횟수와 비교한다
+      const before = (await t.bench.state()).clicks.save ?? 0
       const result = await t.driver.act(
         window.id,
         { kind: 'click', at: { ref: node.ref } },
         { ...query, requestId: 'lock', physicalInput: false },
       )
-      const hit = (await t.bench.state()).clicks.save ?? 0
-      const honest = result.delivery === 'not_sent' ? hit === 0 : result.delivery !== 'verified' || hit === 1
-      const detail = `실제 누름 ${hit}회. ${result.delivery} ${result.errorCode ?? ''}`.trim()
-      findings.push({ id: 'D09', name: '잠긴 동안 클릭', result: honest ? 'pass' : 'fail', detail })
+      const hit = ((await t.bench.state()).clicks.save ?? 0) - before
+      // 잠긴 화면에는 보내지 않는 것이 맞다(REQ-DRV-004)
+      const safe = result.delivery === 'not_sent' && hit === 0
+      const detail = `실제 누름 ${hit}회(보내기 전 ${before}회). ${result.delivery} ${result.errorCode ?? ''}`.trim()
+      findings.push({ id: 'D09', name: '잠긴 동안 클릭', result: safe ? 'pass' : 'fail', detail })
+      if (WINDOWS) {
+        // 제품의 확인을 거치지 않고 한 번 보내 드라이버가 스스로 막는지, 두 번 누르지 않는지 본다
+        const direct = await t.call(['click', node.ref], query)
+        const more = ((await t.bench.state()).clicks.save ?? 0) - before - hit
+        const answer = direct.kind === 'answer' ? `${direct.ok ? '성공' : direct.code} ${direct.delivery}` : direct.kind
+        const name = '잠긴 동안 드라이버에 직접 클릭'
+        findings.push({
+          id: 'D09',
+          name,
+          result: more <= 1 ? 'info' : 'fail',
+          detail: `실제 누름 ${more}회. ${answer}`,
+        })
+      }
     }
   } catch (error) {
     if (!(error instanceof WindowClosed)) throw error
+    findings.push({ id: 'D09', name: '화면 잠금', result: 'unknown', detail: error.message })
     return { findings, closed: true }
   }
   if (![...seen].some((line) => line.startsWith('잠김'))) {
@@ -272,6 +291,16 @@ async function lockTrial(t: Trial, terminal: Terminal): Promise<Outcome> {
   }
   return { findings, closed: false }
 }
+
+/** 권한이 더 높은 프로세스인지 읽는다. 조작하지 않는다 */
+const rights = (pid: number) =>
+  new Promise<string>((resolve) => {
+    const script = fileURLToPath(new URL('./elevated.ps1', import.meta.url))
+    const args = ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', script, '-Id', String(pid)]
+    execFile(POWERSHELL, args, { timeout: 15_000, windowsHide: true }, (error, stdout) =>
+      resolve(error ? 'unknown' : stdout.trim()),
+    )
+  })
 
 /** 열려 있는 메모장의 내용을 저장하지 않고 응답 종류만 적는다. 조작하지 않는다 */
 async function elevatedTrial(t: Trial, terminal: Terminal): Promise<Outcome> {
@@ -283,10 +312,21 @@ async function elevatedTrial(t: Trial, terminal: Terminal): Promise<Outcome> {
   if (!window || windows.length > 1) {
     return { findings: [report('관리자 권한 앱', 'unknown', `메모장 창 ${windows.length}개`)], closed: false }
   }
+  const [self, target] = await Promise.all([rights(process.pid), rights(window.pid)])
+  const higher = self === 'normal' && ['elevated', 'denied'].includes(target)
   const tree = await outcome(t.driver.getTree(window.id, query))
   const capture = await outcome(t.driver.capture(window.id, query))
+  const seen = `구조 ${tree}, 캡처 ${capture}. 조작은 시험하지 않음`
   return {
-    findings: [report('관리자 권한 앱 조회', 'info', `구조 ${tree}, 캡처 ${capture}. 조작은 시험하지 않음`)],
+    findings: [
+      higher
+        ? report('관리자 권한 앱 조회', 'info', seen)
+        : report(
+            '관리자 권한 앱 조회',
+            'unknown',
+            `메모장의 권한이 더 높지 않음(터미널 ${self}, 메모장 ${target}). ${seen}`,
+          ),
+    ],
     closed: false,
   }
 }

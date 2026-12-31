@@ -19,8 +19,10 @@ export interface TrialState {
   pid: number
   visible: boolean
   foreground: boolean
-  /** 앞에 있는 창(macOS는 앱)의 번호. 화면이 잠기면 0 */
+  /** 앞에 있는 창(macOS는 앱)의 번호. macOS는 화면이 잠기면 0 */
   foregroundId: number
+  /** Windows가 알려 주는 잠금 상태. 읽지 못하면 null이고 다른 OS에는 없다 */
+  session?: 'locked' | 'unlocked' | null
   /** 96이 배율 100% */
   dpi: number
   cursor: { x: number; y: number }

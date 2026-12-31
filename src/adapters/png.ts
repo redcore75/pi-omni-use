@@ -78,6 +78,29 @@ export function encodePng({ width, height, channels, data }: Pixels): Buffer {
   ])
 }
 
+/** 이보다 두꺼운 테두리는 없다고 본다. 배율 300%에서 약 24px이다 */
+const MAX_BORDER = 32
+
+/**
+ * Windows의 창 범위에는 보이지 않는 크기 조절 테두리가 들어 있지만 캡처에는 없다(드라이버 매핑 G19).
+ * 테두리는 왼쪽, 오른쪽, 아래가 같고 위는 최대화했을 때만 있다. 그만큼 빈 여백을 넣어 이미지를 창 범위에 맞춘다.
+ * 크기 차이를 테두리로 설명할 수 없으면 좌표를 믿을 수 없어 undefined다.
+ */
+export function padBorder(image: Pixels, window: { width: number; height: number }): Pixels | undefined {
+  const { width, height, channels, data } = image
+  const side = (window.width - width) / 2
+  const top = window.height - height - side
+  if (!Number.isInteger(side) || side < 0 || side > MAX_BORDER) return undefined
+  if (!Number.isInteger(top) || top < 0 || top > side) return undefined
+  if (side === 0) return image
+  const out = Buffer.alloc(window.width * window.height * channels)
+  const stride = width * channels
+  for (let y = 0; y < height; y++) {
+    data.copy(out, ((top + y) * window.width + side) * channels, y * stride, (y + 1) * stride)
+  }
+  return { width: window.width, height: window.height, channels, data: out }
+}
+
 /**
  * macOS의 창 캡처에는 창 둘레의 반투명 그림자가 들어 있고, 크기는 창이 활성인지에 따라 다르다.
  * 가운데 줄과 칸에서 불투명한 범위를 찾아 창만 남긴다. 창 크기와 맞지 않으면 좌표를 믿을 수 없어 undefined다.

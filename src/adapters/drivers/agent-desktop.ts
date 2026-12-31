@@ -18,7 +18,8 @@ import type {
   WindowInfo,
 } from '../../core/ports.ts'
 import type { TargetConfig } from '../../schemas/config.ts'
-import { decodePng, encodePng, trimShadow } from '../png.ts'
+import type { ReadScreenLock } from '../windows-session.ts'
+import { decodePng, encodePng, padBorder, type Pixels, trimShadow } from '../png.ts'
 
 /** 원천: 드라이버 매핑. agent-desktop 1.4.1, 응답 형식 2.7 */
 export const DRIVER_VERSION = '1.4.1'
@@ -26,6 +27,8 @@ const MAX_OUTPUT = 32 * 1024 * 1024
 const KILL_GRACE_MS = 2_000
 /** 이보다 적게 남았으면 다시 보내지 않는다. 도중에 끊기면 결과를 알 수 없다 */
 const MIN_SCROLL_MS = 1_000
+/** 포커스를 옮긴 뒤 텍스트를 보내는 데 남겨 둘 시간 */
+const MIN_TYPE_MS = 1_000
 
 type Json = Record<string, unknown>
 const isObject = (value: unknown): value is Json => typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -86,6 +89,8 @@ export interface DriverOptions {
   releaseMouse?(deadlineMs: number): Promise<boolean>
   /** X11에서 WM_CLASS가 맞는 창의 프로세스. 드라이버는 실행 파일 이름만 준다(드라이버 매핑 G16) */
   pidsOfClass?(wmClass: string, deadlineMs: number): Promise<Set<number>>
+  /** Windows의 화면 잠금. 드라이버는 알려 주지 않고 잠긴 동안에도 클릭을 보낸다(드라이버 매핑 G11) */
+  screenLock?: ReadScreenLock
 }
 
 export class AgentDesktopDriver implements DesktopDriver {
@@ -144,7 +149,14 @@ export class AgentDesktopDriver implements DesktopDriver {
     })
   }
 
+  /** 확인하지 못하면 잠긴 것과 같이 다룬다. 이전에 읽은 값은 쓰지 않는다 */
+  async #lock(deadlineMs: number): Promise<'locked' | 'unlocked' | 'unknown'> {
+    if (this.#o.platform !== 'win32') return 'unlocked'
+    return (await this.#o.screenLock?.(deadlineMs)) ?? 'unknown'
+  }
+
   async #query(args: string[], options: { deadlineMs: number; signal?: AbortSignal }): Promise<unknown> {
+    if ((await this.#lock(options.deadlineMs)) !== 'unlocked') throw new CuError('SESSION_UNAVAILABLE')
     const result = await this.call(args, options)
     if (result.kind !== 'answer') throw new CuError('DRIVER_FAILED')
     if (!result.ok) throw new CuError(CODES[result.code] ?? 'DRIVER_FAILED')
@@ -153,8 +165,9 @@ export class AgentDesktopDriver implements DesktopDriver {
 
   async #action(args: string[], options: ActionOptions, stdin?: string): Promise<ActionResult> {
     const from = performance.now()
+    if ((await this.#lock(options.deadlineMs)) !== 'unlocked') return locked(from)
     const result = await this.call([...(options.physicalInput ? ['--headed'] : []), ...args], {
-      deadlineMs: options.deadlineMs,
+      deadlineMs: Math.max(0, options.deadlineMs - Math.round(performance.now() - from)),
       ...(stdin !== undefined ? { stdin } : {}),
     }).catch((): CallResult => ({ kind: 'no_answer' }))
     const elapsedMs = Math.round(performance.now() - from)
@@ -187,6 +200,10 @@ export class AgentDesktopDriver implements DesktopDriver {
       return { ...common, sessionReady: false, problem: 'wayland' }
     }
     if (platform === 'linux' && !env.DISPLAY) return { ...common, sessionReady: false, problem: 'no_desktop' }
+    const lock = await this.#lock(options.deadlineMs)
+    if (lock !== 'unlocked') {
+      return { ...common, sessionReady: false, problem: lock === 'locked' ? 'locked' : 'lock_unknown' }
+    }
     const data = await this.#query(['status'], options)
     // macOS는 잠긴 화면을 session.state로 알린다. 다른 OS의 잠금은 이 응답으로 알 수 없다
     const session = isObject(data) && isObject(data.session) ? data.session : {}
@@ -307,7 +324,8 @@ export class AgentDesktopDriver implements DesktopDriver {
     const windowBounds = this.#rect(window?.bounds)
     if (!windowBounds) throw new CuError('STALE_OBSERVATION')
     await this.#query(['screenshot', '--window-id', windowId, path], options)
-    if (this.#o.platform === 'darwin') await removeShadow(path, windowBounds)
+    if (this.#o.platform === 'darwin') await fitToWindow(path, windowBounds, trimShadow)
+    if (this.#o.platform === 'win32') await fitToWindow(path, windowBounds, padBorder)
     return { windowId, path, ...(await this.#o.imageSize(path)), windowBounds }
   }
 
@@ -339,9 +357,7 @@ export class AgentDesktopDriver implements DesktopDriver {
         return 'ref' in request.at ? this.#action(['double-click', request.at.ref], options) : refuse('NOT_SUPPORTED')
       case 'type':
         // 이 버전의 type은 대상 참조가 필수다
-        return request.ref
-          ? this.#action(['type', request.ref, '--stdin'], options, request.text)
-          : refuse('NOT_SUPPORTED')
+        return request.ref ? this.#type(windowId, request.ref, request.text, options) : refuse('NOT_SUPPORTED')
       case 'key':
         return this.#action(['press', this.#combo(request.keys), '--window-id', windowId], options)
       case 'scroll':
@@ -353,13 +369,40 @@ export class AgentDesktopDriver implements DesktopDriver {
         return this.#action(['drag', '--from', request.from.ref, '--to', request.to.ref], options)
       case 'focus_window':
         if (!options.physicalInput) return refuse('PHYSICAL_INPUT_REQUIRED')
-        return this.#action(['focus-window', '--window-id', windowId], options).then((r) =>
-          // 창이 앞에 와도 입력을 보낸 것은 아니어서 성공 응답에 not_delivered가 온다(1.4.1, macOS)
-          r.delivery === 'not_sent' && !r.errorCode ? { ...r, delivery: 'unverified' as const } : r,
-        )
+        return this.#focus(windowId, options)
       default:
         return request satisfies never
     }
+  }
+
+  async #focus(windowId: string, options: ActionOptions): Promise<ActionResult> {
+    const r = await this.#action(['focus-window', '--window-id', windowId], options)
+    // 창이 앞에 와도 입력을 보낸 것은 아니어서 성공 응답에 not_delivered가 온다(1.4.1, macOS)
+    return r.delivery === 'not_sent' && !r.errorCode ? { ...r, delivery: 'unverified' } : r
+  }
+
+  /**
+   * Windows의 화면 제어 입력은 입력란에 키보드 포커스가 없으면 거부된다(드라이버 매핑 G20).
+   * 창과 입력란을 차례로 활성화하고 텍스트는 한 번만 보낸다. 하나라도 실패하면 텍스트를 보내지 않는다.
+   */
+  async #type(windowId: string, ref: string, text: string, options: ActionOptions): Promise<ActionResult> {
+    const from = performance.now()
+    const elapsed = () => Math.round(performance.now() - from)
+    const left = () => options.deadlineMs - elapsed()
+    if (this.#o.platform === 'win32' && options.physicalInput) {
+      if ((await this.#lock(left())) !== 'unlocked') return locked(from)
+      for (const step of [
+        ['focus-window', '--window-id', windowId],
+        ['focus', ref],
+      ]) {
+        const result = await this.call(['--headed', ...step], { deadlineMs: Math.max(0, left() - MIN_TYPE_MS) })
+        if (result.kind === 'answer' && result.ok) continue
+        const errorCode = (result.kind === 'answer' && CODES[result.code]) || 'TARGET_NOT_READY'
+        return { delivery: 'not_sent', errorCode, elapsedMs: elapsed() }
+      }
+    }
+    const sent = await this.#action(['type', ref, '--stdin'], { ...options, deadlineMs: left() }, text)
+    return { ...sent, elapsedMs: elapsed() }
   }
 
   /**
@@ -418,12 +461,22 @@ export class AgentDesktopDriver implements DesktopDriver {
   }
 }
 
-/** 그림자가 남으면 이미지에서 고른 자리와 실제로 누르는 자리가 어긋난다 */
-async function removeShadow(path: string, window: Rect): Promise<void> {
+const locked = (from: number): ActionResult => ({
+  delivery: 'not_sent',
+  errorCode: 'SESSION_UNAVAILABLE',
+  elapsedMs: Math.round(performance.now() - from),
+})
+
+/** 이미지와 창의 범위가 다르면 이미지에서 고른 자리와 실제로 누르는 자리가 어긋난다 */
+async function fitToWindow(
+  path: string,
+  window: Rect,
+  fit: (image: Pixels, window: Rect) => Pixels | undefined,
+): Promise<void> {
   const image = decodePng(await readFile(path))
-  const trimmed = trimShadow(image, window)
-  if (!trimmed) throw new CuError('CAPTURE_FAILED', '캡처에서 창의 범위를 찾지 못했습니다')
-  if (trimmed !== image) await writeFile(path, encodePng(trimmed))
+  const fitted = fit(image, window)
+  if (!fitted) throw new CuError('CAPTURE_FAILED', '캡처에서 창의 범위를 찾지 못했습니다')
+  if (fitted !== image) await writeFile(path, encodePng(fitted))
 }
 
 const xy = (place: Place) => ('windowPoint' in place ? `${place.windowPoint.x},${place.windowPoint.y}` : '')

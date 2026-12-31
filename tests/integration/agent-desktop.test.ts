@@ -28,6 +28,7 @@ function setup(
   platform: NodeJS.Platform = 'win32',
   env: NodeJS.ProcessEnv = {},
   pids: number[] = [],
+  lock: 'locked' | 'unlocked' | 'unknown' = 'unlocked',
 ) {
   const dir = mkdtempSync(join(tmpdir(), 'omni 드라이버 '))
   t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 5 }))
@@ -55,6 +56,7 @@ function setup(
     capturePath: () => join(dir, 'cap.png'),
     imageSize: async () => ({ widthPx: 200, heightPx: 100 }),
     pidsOfClass: async (wmClass) => new Set(wmClass === 'memo' ? pids : []),
+    screenLock: async () => lock,
   })
   const calls = () =>
     existsSync(log)
@@ -105,6 +107,7 @@ test('실행 파일을 시작하지 못하면 not_sent이고 조회는 오류를
     targets: [],
     capturePath: () => '',
     imageSize: async () => ({ widthPx: 1, heightPx: 1 }),
+    screenLock: async () => 'unlocked' as const,
   }
   const driver = new AgentDesktopDriver(options)
   const result = await driver.act('w', click, { requestId: 'r', physicalInput: false, deadlineMs: 1000 })
@@ -226,10 +229,45 @@ test('D01 npm으로 설치한 드라이버가 전역 설치 없이 JSON으로 �
     targets: [],
     capturePath: () => '',
     imageSize: async () => ({ widthPx: 1, heightPx: 1 }),
+    screenLock: async () => 'unlocked' as const,
   })
   const result = await driver.call(['version'], { deadlineMs: 20_000 })
   assert.ok(result.kind === 'answer' && result.ok)
   assert.equal((result.data as { version: string }).version, DRIVER_VERSION)
+})
+
+test('T07 Windows에서 화면이 잠겼거나 확인하지 못하면 드라이버를 부르지 않는다', async (t) => {
+  const reply = { '*': sent('delivered_verified') }
+  for (const lock of ['locked', 'unknown'] as const) {
+    const s = setup(t, reply, 'win32', {}, [], lock)
+    const caps = await s.driver.capabilities({ deadlineMs: 5000 })
+    assert.deepEqual([caps.sessionReady, caps.problem], [false, lock === 'locked' ? 'locked' : 'lock_unknown'])
+    for (const query of [
+      s.driver.listWindows('app', { deadlineMs: 5000 }),
+      s.driver.getTree('w-1', { deadlineMs: 5000 }),
+      s.driver.capture('w-1', { deadlineMs: 5000 }),
+    ])
+      await assert.rejects(query, { code: 'SESSION_UNAVAILABLE' })
+    const requests: ActionRequest[] = [
+      click,
+      { kind: 'click', at: { windowPoint: { x: 1, y: 1 } } },
+      { kind: 'type', text: '글', ref: 'x' },
+      { kind: 'key', keys: 'enter' },
+      { kind: 'scroll', direction: 'down', amount: 1, ref: 'x' },
+      { kind: 'drag', from: { ref: 'x' }, to: { ref: 'y' } },
+      { kind: 'focus_window' },
+    ]
+    for (const request of requests) {
+      const { delivery, errorCode } = await s.act(request, true)
+      assert.deepEqual([delivery, errorCode], ['not_sent', 'SESSION_UNAVAILABLE'], request.kind)
+    }
+    const opened = await s.driver.openApp('app', { requestId: 'r', physicalInput: true, deadlineMs: 5000 })
+    assert.deepEqual([opened.delivery, opened.errorCode], ['not_sent', 'SESSION_UNAVAILABLE'])
+    assert.deepEqual(s.calls(), [])
+  }
+  // 다른 OS는 드라이버의 답을 쓴다
+  const mac = setup(t, reply, 'darwin', {}, [], 'unknown')
+  assert.equal((await mac.act(click)).delivery, 'verified')
 })
 
 test('T04 macOS 캡처는 그림자를 잘라 낸 파일을 돌려준다', async (t) => {
@@ -250,10 +288,28 @@ test('T04 macOS 캡처는 그림자를 잘라 낸 파일을 돌려준다', async
   writeFileSync(join(mac.dir, 'cap.png'), encodePng({ width, height, channels: 4, data }))
   await assert.rejects(mac.driver.capture('w-1', { deadlineMs: 5000 }), { code: 'CAPTURE_FAILED' })
 
+  const x11 = setup(t, reply, 'linux')
+  writeFileSync(join(x11.dir, 'cap.png'), shadowed)
+  await x11.driver.capture('w-1', { deadlineMs: 5000 })
+  assert.deepEqual(readFileSync(join(x11.dir, 'cap.png')), shadowed)
+})
+
+test('T04 Windows 캡처는 창 범위에 맞춘 파일을 돌려주고, 맞출 수 없으면 거부한다', async (t) => {
+  const bounds = { x: 0, y: 0, width: 100, height: 50 }
+  const reply = { 'list-windows': { ok: true, data: [{ id: 'w-1', bounds }] }, screenshot: { ok: true, data: {} } }
   const win = setup(t, reply)
-  writeFileSync(join(win.dir, 'cap.png'), shadowed)
-  await win.driver.capture('w-1', { deadlineMs: 5000 })
-  assert.deepEqual(readFileSync(join(win.dir, 'cap.png')), shadowed)
+  const shot = (width: number, height: number) =>
+    writeFileSync(
+      join(win.dir, 'cap.png'),
+      encodePng({ width, height, channels: 4, data: Buffer.alloc(width * height * 4, 255) }),
+    )
+  shot(84, 42)
+  const { path } = await win.driver.capture('w-1', { deadlineMs: 5000 })
+  const image = decodePng(readFileSync(path))
+  assert.deepEqual([image.width, image.height], [100, 50])
+  assert.deepEqual([image.data[7 * 4], image.data[8 * 4]], [0, 255])
+  shot(212, 162)
+  await assert.rejects(win.driver.capture('w-1', { deadlineMs: 5000 }), { code: 'CAPTURE_FAILED' })
 })
 
 test('창 활성화의 성공 응답은 not_delivered여도 보내지 않은 것으로 보지 않는다', async (t) => {
@@ -268,6 +324,42 @@ test('창 활성화의 성공 응답은 not_delivered여도 보내지 않은 것
   assert.deepEqual([good.delivery, good.errorCode], ['unverified', undefined])
   const bad = await setup(t, answer(false)).act({ kind: 'focus_window' }, true)
   assert.deepEqual([bad.delivery, bad.errorCode], ['not_sent', 'STALE_OBSERVATION'])
+})
+
+test('Windows의 화면 제어 입력은 입력란을 활성화한 뒤 한 번만 보내고, 활성화하지 못하면 보내지 않는다', async (t) => {
+  const focused = { ok: true, data: { disposition: { delivery: 'not_delivered' } } }
+  const type: ActionRequest = { kind: 'type', text: '비밀 글', ref: '@s1:e1' }
+  const run = async (reply: object, platform: NodeJS.Platform, physical: boolean, ms = 10_000) => {
+    const s = setup(
+      t,
+      { 'focus-window': focused, focus: { ok: true, data: {} }, type: sent('delivered_verified'), ...reply },
+      platform,
+    )
+    const { delivery, errorCode } = await s.act(type, physical, ms)
+    const names = s.calls().map((c) => c.args.find((a) => !a.startsWith('--')))
+    return { delivery, errorCode, names }
+  }
+  const [good, background, mac, refused, lost, slow, rejected, unknown] = await Promise.all([
+    run({}, 'win32', true),
+    run({}, 'win32', false),
+    run({}, 'darwin', true),
+    run({ 'focus-window': failed('WINDOW_NOT_FOUND') }, 'win32', true),
+    run({ focus: failed('STALE_REF') }, 'win32', true),
+    run({ 'focus-window': 'hang' }, 'win32', true, 1500),
+    run({ type: failed('ACTION_FAILED') }, 'win32', true),
+    run({ type: sent('delivery_uncertain') }, 'win32', true),
+  ])
+  assert.deepEqual(good, { delivery: 'verified', errorCode: undefined, names: ['focus-window', 'focus', 'type'] })
+  assert.deepEqual([background.names, mac.names], [['type'], ['type']])
+  assert.deepEqual(refused, { delivery: 'not_sent', errorCode: 'STALE_OBSERVATION', names: ['focus-window'] })
+  assert.deepEqual(lost, { delivery: 'not_sent', errorCode: 'STALE_OBSERVATION', names: ['focus-window', 'focus'] })
+  assert.deepEqual(slow, { delivery: 'not_sent', errorCode: 'TARGET_NOT_READY', names: ['focus-window'] })
+  assert.deepEqual(rejected, {
+    delivery: 'not_sent',
+    errorCode: 'TARGET_NOT_READY',
+    names: ['focus-window', 'focus', 'type'],
+  })
+  assert.deepEqual(unknown, { delivery: 'uncertain', errorCode: undefined, names: ['focus-window', 'focus', 'type'] })
 })
 
 test('macOS와 X11에서 목록이 스크롤을 거부하면 감싼 스크롤 영역으로 한 번만 보낸다', async (t) => {
@@ -306,6 +398,7 @@ test('releaseAll은 버튼을 떼지 못하면 성공으로 답하지 않는다'
     new AgentDesktopDriver({
       ...{ command: 'x', home: 'x', targets: [], platform: 'darwin', env: {}, capturePath: () => '' },
       imageSize: async () => ({ widthPx: 1, heightPx: 1 }),
+      screenLock: async () => 'unlocked' as const,
       ...(releaseMouse ? { releaseMouse } : {}),
     })
   const options = { deadlineMs: 1000 }

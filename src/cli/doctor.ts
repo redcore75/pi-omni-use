@@ -18,6 +18,10 @@ export interface DoctorInput {
 
 const PROBLEMS: Record<NonNullable<Capabilities['problem']>, [string, string]> = {
   locked: ['화면이 잠겨 있습니다.', '잠금을 해제하세요.'],
+  lock_unknown: [
+    '화면이 잠겼는지 확인하지 못했습니다.',
+    'Windows PowerShell 실행이 회사 정책이나 백신에 막혔는지 확인하세요.',
+  ],
   permission: [
     '화면을 읽거나 조작할 권한이 없습니다.',
     'macOS는 시스템 설정에서 화면 기록과 손쉬운 사용을 허용하세요.',
