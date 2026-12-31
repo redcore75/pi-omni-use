@@ -5,7 +5,7 @@ import type { ImageTransform } from './coordinates.ts'
 import { CuError, type ErrorCode, NEXT } from './errors.ts'
 import { type Observation, ObservationTracker } from './observation.ts'
 import type { Capture, Clock, DesktopDriver, WindowInfo } from './ports.ts'
-import { type Checkpoint, isEnded, type Run, type RunState, type RunStore } from './run.ts'
+import { type Checkpoint, isEnded, type Run, type RunState, type RunStore, type SentAction } from './run.ts'
 
 const LEASE_MS = 30_000
 const QUERY_MS = 5_000
@@ -59,6 +59,7 @@ export class Controller {
   #tracker: ObservationTracker | undefined
   #actedThisTurn = false
   #textPending = false
+  #sentBeforeResume: SentAction[] = []
   #invalid = 0
   #repeatRejected = false
   #stopReason: string | undefined
@@ -121,6 +122,7 @@ export class Controller {
     }
     await this.#checkSession()
     this.#attach(runId, run.targetId)
+    this.#sentBeforeResume = store.sentSinceCheckpoint(runId)
     if (!this.#takeLease()) throw new Error('다른 Pi가 화면을 조작하고 있습니다.')
     if (!store.transition(runId, 'PAUSED', 'RUNNING', clock.now())) {
       store.releaseLease(runId, this.#epoch)
@@ -198,15 +200,26 @@ export class Controller {
     if (!run) return undefined
     const point = this.#d.store.latestCheckpoint(run.runId)
     const unknown = this.#d.store.unknownActions(run.runId).map((a) => a.kind)
-    return JSON.stringify({
-      goal: run.goal,
-      targetId: run.targetId,
-      done: point?.doneSteps.slice(-10) ?? [],
-      next: point?.nextStep || 'Check the current screen with cu_observe.',
-      ...(unknown.length ? { unknownActions: unknown } : {}),
-      actionsLeft: run.maxActions - run.actionCount,
-      rule: 'Call cu_finish if the goal is done.',
-    })
+    const sent = this.#d.store.sentSinceCheckpoint(run.runId).slice(-10)
+    const done = point?.doneSteps.slice(-10) ?? []
+    // 목표는 사용자가 쓴 그대로 넣는다. JSON으로 감싸면 모델이 이스케이프 문자까지 입력할 수 있다
+    return [
+      `Goal: ${run.goal}`,
+      `Target app ID: ${run.targetId}`,
+      ...(done.length ? ['Steps you noted as done:', ...done.map((step) => `- ${oneLine(step)}`)] : []),
+      ...(sent.length
+        ? [
+            ...(point?.nextStep ? [`Then you planned: ${oneLine(point.nextStep)}`] : []),
+            `${point?.nextStep ? 'After that plan, these' : 'These'} actions were already sent to the app:`,
+            ...sent.map((action) => `- ${describe(action)}`),
+            point?.nextStep
+              ? 'So the plan has most likely been carried out already. Do not repeat it. Do the part of the goal that comes after it.'
+              : 'Do not repeat them. Do the part of the goal that comes after them.',
+          ]
+        : [`Next step: ${point?.nextStep ? oneLine(point.nextStep) : 'Check the current screen with cu_observe.'}`]),
+      ...(unknown.length ? [`Actions with an unknown result: ${unknown.join(', ')}`] : []),
+      `Actions left: ${run.maxActions - run.actionCount}. Call cu_finish if the goal is done.`,
+    ].join('\n')
   }
 
   observe(args: ObserveArgs): Promise<Reply> {
@@ -399,6 +412,7 @@ export class Controller {
       sensitiveTarget: isSensitive(run.targetId),
       allowClipboard: config.policy.allowClipboard,
       textPending: this.#textPending,
+      sentBeforeResume: this.#sentBeforeResume,
       ...(signal ? { signal } : {}),
       store,
       driver,
@@ -471,4 +485,18 @@ export class Controller {
 function pickWindow(windows: WindowInfo[], last: WindowInfo | undefined): WindowInfo | undefined {
   const usable = windows.filter((w) => !w.minimized)
   return usable.find((w) => w.active) ?? usable.find((w) => w.id === last?.id && w.pid === last.pid) ?? usable[0]
+}
+
+const oneLine = (text: string) => text.replace(/\s+/g, ' ').trim()
+
+function describe({ kind, target, textLength, verified }: SentAction): string {
+  const elements = Array.isArray(target.elements) ? (target.elements as { role?: string; name?: string }[]) : []
+  const names = elements.map((e) => `${e.role ?? ''} ${JSON.stringify(oneLine(e.name ?? '').slice(0, 80))}`.trim())
+  return [
+    kind,
+    ...(typeof target.keys === 'string' ? [target.keys] : []),
+    ...(names.length ? [`on ${names.join(' to ')}`] : []),
+    ...(textLength ? [`(${textLength} characters)`] : []),
+    ...(verified ? [] : ['(no change was seen)']),
+  ].join(' ')
 }

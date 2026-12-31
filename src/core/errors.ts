@@ -13,6 +13,8 @@ export const NEXT = {
   PHYSICAL_INPUT_REQUIRED: 'If there is no other way, tell the user and stop.',
   POLICY_DENIED: 'Choose another allowed way. Do not work around it.',
   APPROVAL_DENIED: 'The user refused. Do not repeat this action.',
+  ALREADY_DONE:
+    'This was already done before the pause, and it is on the screen. Count it as done and do the next part of the goal.',
   DELIVERY_UNKNOWN:
     'Look at the screen with cu_observe, tell the user what you saw, then stop. Other actions and cu_finish are also refused until the user confirms.',
   USER_TAKEOVER: 'The user is in control. Stop.',

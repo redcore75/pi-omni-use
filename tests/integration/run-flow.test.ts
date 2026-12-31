@@ -177,6 +177,27 @@ test('T15 Pi를 다시 시작하면 자동으로 이어 가지 않고 /cu-resume
   assert.equal(second.driver.sent.length, 1)
 })
 
+test('T15 Pi를 다시 켜고 재개하면 메모하지 못한 조작을 모델에 알린다', async (t) => {
+  const appDir = mkdtempSync(join(tmpdir(), 'omni 재개 '))
+  const stops = Array.from({ length: 6 }, () => fauxAssistantMessage('멈춤'))
+  const first = await setup(t, [observe(), press('저장'), ...stops], { appDir })
+  await first.command('/cu-start "저장"을 한 번 누르기')
+  const run = first.cu.controller!.run!
+  assert.deepEqual([run.state, first.driver.sent.length], ['PAUSED', 1])
+
+  let told = ''
+  const look: FauxResponseStep = (context) => {
+    told = context.messages.map((m) => (typeof m.content === 'string' ? m.content : JSON.stringify(m.content))).join()
+    return finish()
+  }
+  const second = await setup(t, [look, fauxAssistantMessage('끝')], { appDir })
+  t.after(() => rmSync(appDir, { recursive: true, force: true, maxRetries: 5 }))
+  await second.command(`/cu-resume ${run.runId}`)
+  assert.match(told, /These actions were already sent to the app:[^]*Do not repeat them/)
+  assert.match(told, /- click on button/)
+  assert.equal(second.driver.sent.length, 0)
+})
+
 test('사용자가 시작을 거부하면 실행을 만들지 않는다', async (t) => {
   const f = await setup(t, [observe()], { confirm: () => false })
   await f.session.prompt('/cu-start 메모를 저장')

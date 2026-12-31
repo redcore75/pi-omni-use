@@ -289,7 +289,34 @@ test('T15 재개할 때 미확정 조작을 확인하지 않았거나 설정이 
   await assert.rejects(f.controller.resume(runId, 'h', new Map()), /먼저 확인/)
   await f.controller.resume(runId, 'h', new Map([[actionId, true]]))
   assert.equal(f.controller.run?.state, 'RUNNING')
-  assert.match(f.controller.summary()!, /메모 저장.*열기.*저장/)
+  assert.match(f.controller.summary()!, /메모 저장.*열기.*저장/s)
+})
+
+test('T15 재개 안내에는 메모 뒤에 전달된 조작만 넣고 입력한 글자는 넣지 않는다', async () => {
+  const f = await running()
+  const summary = () => f.controller.summary()!
+  const type = async (text: string) => {
+    f.clock.time += 10
+    const { id, el } = await f.look()
+    return f.act({ action: 'type', observationId: id, elementId: el('본문'), text })
+  }
+  await type('하나')
+  f.clock.time += 10
+  await f.controller.note({ done: '"하나" 입력', next: '"둘째" 입력' })
+  assert.match(summary(), /^Next step: "둘째" 입력$/m)
+  assert.match(summary(), /^- "하나" 입력$/m, '메모를 이스케이프하지 않는다')
+
+  await type('둘째')
+  assert.doesNotMatch(summary(), /Next step/, '끝났을 수 있는 단계를 다음 단계로 알리지 않는다')
+  assert.equal(summary().split('둘째').length, 2, '메모에 적힌 것 말고는 입력한 글자가 없다')
+  assert.match(
+    summary(),
+    /Then you planned: "둘째" 입력\n[^]*already sent[^]*\n- type on textfield "본문" \(2 characters\)\n/,
+  )
+
+  f.driver.onAct = () => ({ delivery: 'not_sent', errorCode: 'TARGET_NOT_READY' })
+  await type('셋')
+  assert.equal(summary().match(/^- type/gm)?.length, 1)
 })
 
 test('보내기 직전에 취소하면 보내지 않는다', async () => {
@@ -343,4 +370,32 @@ test('T06 드래그 결과를 모르면 버튼을 떼고, 떼지 못하면 실�
   const { id, el } = await f.look()
   await f.act({ action: 'click', observationId: id, elementId: el('저장') })
   assert.equal(f.driver.releases, 0)
+})
+
+test('T15 재개한 뒤 이미 보낸 것과 같은 조작이면 보내기 전에 사용자에게 묻는다', async () => {
+  const f = await running({ answers: [false, true, false] })
+  const type = async (text: string) => {
+    const { id, el } = await f.look()
+    return f.act({ action: 'type', observationId: id, elementId: el('본문'), text })
+  }
+  const press = async () => {
+    const { id, el } = await f.look()
+    return f.act({ action: 'click', observationId: id, elementId: el('저장') })
+  }
+  const sent = () => f.driver.sent.length
+  await type(' 하나')
+  await type(' 둘째')
+  await press()
+  assert.deepEqual([sent(), f.asked.length], [3, 0], '재개하기 전에는 묻지 않는다')
+  f.controller.pause('user')
+  await f.controller.resume(f.controller.run!.runId, 'h', new Map())
+
+  assert.equal((await type(' 둘째')).error, 'ALREADY_DONE')
+  assert.equal(sent(), 3)
+  assert.match(f.asked[0] ?? '', /이미 보낸 조작과 같음/)
+  assert.equal((await type(' 셋째')).ok, true, '화면에 없는 글자는 묻지 않는다')
+  assert.equal(f.asked.length, 1)
+  assert.equal((await press()).ok, true, '허용하면 보낸다')
+  assert.equal((await press()).ok, true, '한 번 허용한 조작은 다시 묻지 않는다')
+  assert.deepEqual([sent(), f.asked.length], [6, 2])
 })

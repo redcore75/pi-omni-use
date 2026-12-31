@@ -10,6 +10,7 @@ import {
   type Run,
   type RunState,
   type RunStore,
+  type SentAction,
   TRANSITIONS,
   isEnded,
 } from '../core/run.ts'
@@ -336,6 +337,27 @@ export class SqliteStore implements RunStore {
   latestCheckpoint(runId: string): Checkpoint | undefined {
     const row = this.#get('SELECT summary_json FROM checkpoints WHERE run_id = ? ORDER BY seq DESC LIMIT 1', runId)
     return row && (JSON.parse(text(row.summary_json)) as Checkpoint)
+  }
+
+  sentSinceCheckpoint(runId: string): SentAction[] {
+    // 시각이 같으면 넣는다. 빠뜨리면 같은 입력이 두 번 갈 수 있다
+    const rows = this.#db
+      .prepare(
+        `SELECT kind, target_json, input_redacted, status FROM actions
+         WHERE run_id = ? AND (status = 'VERIFIED' OR (status = 'FAILED' AND delivery <> 'uncertain'))
+           AND created_at >= (SELECT COALESCE(MAX(created_at), 0) FROM checkpoints WHERE run_id = ?)
+         ORDER BY rowid`,
+      )
+      .all(runId, runId)
+    return rows.map((row) => {
+      const length = /^length=(\d+)$/.exec(row.input_redacted === null ? '' : text(row.input_redacted))?.[1]
+      return {
+        kind: text(row.kind),
+        target: JSON.parse(text(row.target_json)) as Record<string, unknown>,
+        ...(length ? { textLength: Number(length) } : {}),
+        verified: row.status === 'VERIFIED',
+      }
+    })
   }
 
   addEvent(...[runId, type, level, payload, now]: Parameters<RunStore['addEvent']>): void {

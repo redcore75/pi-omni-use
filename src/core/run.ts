@@ -96,6 +96,15 @@ export interface OpenAction {
   status: ActionStatus
 }
 
+/** 앱에 전달된 조작. 입력 텍스트는 저장하지 않으므로 글자 수만 있다 */
+export interface SentAction {
+  kind: string
+  target: Record<string, unknown>
+  textLength?: number
+  /** 화면에서 결과를 확인했는지 */
+  verified: boolean
+}
+
 export interface Checkpoint {
   goal: string
   targetId: string
@@ -154,6 +163,8 @@ export interface RunStore {
   repeatCount(runId: string, fingerprint: string): number
   saveCheckpoint(runId: string, checkpoint: Checkpoint, now: number): void
   latestCheckpoint(runId: string): Checkpoint | undefined
+  /** 마지막 체크포인트 뒤에 전달된 조작을 오래된 순서로. 모델의 메모에는 아직 없다 */
+  sentSinceCheckpoint(runId: string): SentAction[]
   addEvent(runId: string, type: string, level: 'debug' | 'info' | 'warn' | 'error', payload: object, now: number): void
   /** 이전 프로세스가 남긴 실행을 정리한다. 자동으로 이어 가지 않는다 */
   recover(now: number): string[]

@@ -4,7 +4,7 @@ import { CuError, type ErrorCode, isErrorCode } from './errors.ts'
 import { type Observation, refind } from './observation.ts'
 import { decide } from './policy.ts'
 import type { ActionRequest, Clock, DesktopDriver, Place, Tree, TreeNode, WindowInfo } from './ports.ts'
-import type { ActionStatus, Run, RunStore } from './run.ts'
+import type { ActionStatus, Run, RunStore, SentAction } from './run.ts'
 
 const ACTION_MS = 10_000
 const LAUNCH_MS = 30_000
@@ -23,6 +23,8 @@ export interface ActionContext {
   allowClipboard: boolean
   /** 확인되지 않은 입력이 남아 있으면 제출 키를 막는다 */
   textPending: boolean
+  /** 멈추기 전에 보냈지만 모델의 메모에 없는 조작. 다시 요청하면 사용자에게 묻고, 허용하면 뺀다 */
+  sentBeforeResume: SentAction[]
   signal?: AbortSignal
   store: RunStore
   driver: DesktopDriver
@@ -86,6 +88,7 @@ export async function performAction(args: ActArgs, ctx: ActionContext): Promise<
         window: before?.window.title ?? args.appId,
         elements: ids(nodes),
         ...(args.box ? { box: args.box } : {}),
+        ...(args.keys ? { keys: args.keys.toLowerCase() } : {}),
       },
       fingerprint,
       ...(before ? { observationId: before.id } : {}),
@@ -229,14 +232,19 @@ async function askIfNeeded(
     allowClipboard: ctx.allowClipboard,
   })
   if (verdict.kind === 'deny') throw new CuError('POLICY_DENIED')
-  if (verdict.kind === 'allow') return undefined
+  const repeated = ctx.sentBeforeResume.find((sent) => isRepeat(sent, args, nodes))
+  if (verdict.kind === 'allow' && !repeated) return undefined
+  const effect = [
+    ...(repeated ? ['멈추기 전에 이미 보낸 조작과 같음. 허용하면 두 번 실행될 수 있음'] : []),
+    ...(verdict.kind === 'approve' ? [verdict.effect] : []),
+  ].join('. ')
 
   const { store, clock, run } = ctx
   if (!store.transition(run.runId, 'RUNNING', 'WAIT_APPROVAL', clock.now())) throw new CuError('SESSION_UNAVAILABLE')
   const answer = await ctx.approve({
     window: before?.window.title ?? run.targetId,
     action: [args.action, ...nodes.map((n) => `"${n.name}"`), args.keys].filter(Boolean).join(' '),
-    effect: verdict.effect,
+    effect,
     timeoutMs: APPROVAL_MS,
   })
   // 물을 수 없는 환경에서는 승인으로 보지 않고 WAIT_APPROVAL에 머문다
@@ -246,15 +254,31 @@ async function askIfNeeded(
     approvalId,
     runId: run.runId,
     actionHash: fingerprint,
-    scope: verdict.effect,
+    scope: effect,
     decision: answer ? 'APPROVED' : 'DENIED',
     expiresAt: clock.now() + APPROVAL_MS,
     ...(before ? { observationId: before.id } : {}),
   })
   // 기다리는 동안 사용자가 멈췄으면 상태가 이미 바뀌어 있다
   if (!store.transition(run.runId, 'WAIT_APPROVAL', 'RUNNING', clock.now())) throw new CuError('SESSION_UNAVAILABLE')
-  if (!answer) throw new CuError('APPROVAL_DENIED')
+  if (!answer) throw new CuError(repeated ? 'ALREADY_DONE' : 'APPROVAL_DENIED')
+  if (repeated) ctx.sentBeforeResume.splice(ctx.sentBeforeResume.indexOf(repeated), 1)
   return approvalId
+}
+
+/** 되풀이해도 바뀌는 것이 없는 조작 */
+const HARMLESS = new Set(['scroll', 'focus_window', 'open_app'])
+
+/** 모델은 재개하면 보낸 조작을 새 요청으로 다시 만들 수 있다. 안내 문구만으로는 막지 못했다(검증 기록 17.2) */
+function isRepeat(sent: SentAction, args: ActArgs, nodes: TreeNode[]): boolean {
+  if (sent.kind !== args.action || HARMLESS.has(sent.kind)) return false
+  if (JSON.stringify(sent.target.elements ?? []) !== JSON.stringify(ids(nodes))) return false
+  if (args.action === 'key') return sent.target.keys === args.keys?.toLowerCase()
+  if (args.action !== 'type') return true
+  // 입력한 글자는 저장하지 않으므로 글자 수와 지금 화면으로 판단한다. 값을 읽을 수 없으면 묻는다
+  const value = nodes[0]?.value
+  const text = args.text ?? ''
+  return sent.textLength === text.length && (value === undefined || normalize(value).includes(normalize(text)))
 }
 
 /** 관측과 전송 사이에 화면이 바뀌었는지 다시 확인하고 드라이버 요청을 만든다 */
