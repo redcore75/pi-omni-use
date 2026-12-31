@@ -15,14 +15,14 @@ import { createInterface } from 'node:readline/promises'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { parseArgs } from 'node:util'
 import { pngSize } from '../../../src/adapters/desktop-local.ts'
-import { releaseMouse } from '../../../src/adapters/macos-input.ts'
 import { AgentDesktopDriver, bundledDriver, DRIVER_VERSION } from '../../../src/adapters/drivers/agent-desktop.ts'
+import { osExtras } from '../../../src/adapters/os-extras.ts'
 import { CuError } from '../../../src/core/errors.ts'
 import type { TargetConfig } from '../../../src/schemas/config.ts'
 import { CHECKS, type Finding, runChecks, summarize, TARGET, type Trial, trialWindow } from './checks.ts'
-import { BUNDLE_ID, LAYOUT, POWERSHELL, type TrialState, TrialWindow, WindowClosed } from './window.ts'
+import { BUNDLE_ID, LAYOUT, POWERSHELL, type TrialState, TrialWindow, WindowClosed, WM_CLASS } from './window.ts'
 
-const HELP = `드라이버 시험(A-3, Windows와 macOS). 시험용 창을 띄우고 그 창만 조작한다.
+const HELP = `드라이버 시험(A-3). 시험용 창을 띄우고 그 창만 조작한다.
 
   npm run spike:driver
   npm run spike:driver -- --headed
@@ -31,10 +31,12 @@ const HELP = `드라이버 시험(A-3, Windows와 macOS). 시험용 창을 띄�
   --only <ID>      D03,D05처럼 고른 항목만
   --lock           화면을 직접 잠갔다가 풀어 D09를 확인한다. 이 확인만 한다
   --elevated       관리자 권한으로 연 메모장을 조회만 한다. 이 확인만 한다(Windows)
+  --virtual        묻지 않고 시작한다. 가상 화면을 쓰는 컨테이너에서만 쓴다(npm run spike:x11)
   --out <폴더>     결과 폴더. 기본은 trial-results`
 
 const ELEVATED = 'elevated'
 const MAC = process.platform === 'darwin'
+const LINUX = process.platform === 'linux'
 const query = { deadlineMs: 10_000 }
 
 async function main(): Promise<number> {
@@ -45,6 +47,7 @@ async function main(): Promise<number> {
       only: { type: 'string' },
       lock: { type: 'boolean', default: false },
       elevated: { type: 'boolean', default: false },
+      virtual: { type: 'boolean', default: false },
       out: { type: 'string', default: 'trial-results' },
     },
   })
@@ -57,10 +60,14 @@ async function main(): Promise<number> {
   const wrong = only?.filter((id) => !known.includes(id)) ?? []
   if (wrong.length > 0) return refuse(`--only는 ${known.join(', ')} 중에서 고르세요: ${wrong.join(', ')}`)
   if (values.lock && values.elevated) return refuse('--lock과 --elevated는 따로 실행하세요.')
-  if (process.platform !== 'win32' && !MAC) {
-    return refuse('시험용 창은 Windows와 macOS만 지원합니다. X11은 장비가 정해지면 추가합니다.')
+  if (values.elevated && process.platform !== 'win32') return refuse('--elevated는 Windows에서만 씁니다.')
+  // 시험 창이 X11에서 잠긴 상태를 알아내지 못한다
+  if (values.lock && LINUX) return refuse('--lock은 X11을 아직 지원하지 않습니다.')
+  if (values.virtual) {
+    if (!LINUX || !existsSync('/.dockerenv')) return refuse('--virtual은 컨테이너 안에서만 씁니다.')
+    const checks = only ? CHECKS.filter((c) => only.includes(c.id)) : CHECKS
+    return trial(values, new AbortController().signal, (t) => runChecks(t, checks, print))
   }
-  if (values.elevated && MAC) return refuse('--elevated는 Windows에서만 씁니다.')
   // 사람이 보고 있을 때만 화면을 조작한다
   if (!process.stdin.isTTY || !process.stdout.isTTY) return refuse('터미널에서 직접 실행하세요.')
 
@@ -108,7 +115,7 @@ const print = (f: Finding) => console.log(`[${MARKS[f.result]}] ${f.id} ${f.name
 type Outcome = { findings: Finding[]; closed: boolean }
 
 async function trial(
-  options: { headed: boolean; out: string },
+  options: { headed: boolean; virtual: boolean; out: string },
   signal: AbortSignal,
   work: (t: Trial) => Promise<Outcome>,
 ): Promise<number> {
@@ -118,7 +125,7 @@ async function trial(
   const app = (id: string, path: string): TargetConfig => ({
     id,
     kind: 'desktop',
-    app: { windows: { path }, macos: { bundleId: BUNDLE_ID } },
+    app: { windows: { path }, macos: { bundleId: BUNDLE_ID }, x11: { wmClass: WM_CLASS } },
   })
   let captures = 0
   const driver = new AgentDesktopDriver({
@@ -129,7 +136,7 @@ async function trial(
     env: process.env,
     capturePath: () => join(dir, `capture-${++captures}.png`),
     imageSize: pngSize,
-    ...(MAC ? { releaseMouse } : {}),
+    ...osExtras(process.platform, process.env),
   })
   const raw = (args: string[], stdin = '') =>
     new Promise<string>((resolve) => {
@@ -172,7 +179,7 @@ async function trial(
 }
 
 function save(
-  options: { headed: boolean; out: string },
+  options: { headed: boolean; virtual: boolean; out: string },
   state: TrialState,
   findings: Finding[],
   closed: boolean,
@@ -181,7 +188,7 @@ function save(
     date: new Date().toISOString(),
     driver: `agent-desktop ${DRIVER_VERSION}`,
     environment: {
-      os: `${MAC ? 'macOS, Darwin' : 'Windows'} ${release()}`,
+      os: `${MAC ? 'macOS, Darwin' : LINUX ? (options.virtual ? 'X11 컨테이너, Linux' : 'X11, Linux') : 'Windows'} ${release()}`,
       node: process.version,
       scale: state.dpi / 96,
     },
@@ -189,11 +196,14 @@ function save(
     completed: !closed,
     findings,
   }
+  console.log(`\n${report.driver}, ${report.environment.os}, 배율 ${Math.round(report.environment.scale * 100)}%`)
+  console.log(`\n${summarize(findings)}`)
+  // 컨테이너의 파일은 끝나면 사라진다
+  if (options.virtual) return
   mkdirSync(options.out, { recursive: true })
   const file = join(options.out, `${report.date.replace(/[:.]/g, '-')}_driver.json`)
   writeFileSync(file, `${JSON.stringify(report, null, 2)}\n`)
-  console.log(`\n${report.driver}, ${report.environment.os}, 배율 ${Math.round(report.environment.scale * 100)}%`)
-  console.log(`\n${summarize(findings)}\n\n결과 파일: ${file}`)
+  console.log(`\n결과 파일: ${file}`)
 }
 
 function filesWith(root: string, text: string): string[] {

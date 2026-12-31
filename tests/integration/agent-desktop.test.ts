@@ -22,7 +22,13 @@ const windowRow = (id: string, app_name: string) => ({
   bounds: { x: 0, y: 0, width: 100, height: 50 },
 })
 
-function setup(t: TestContext, reply: object, platform: NodeJS.Platform = 'win32', env: NodeJS.ProcessEnv = {}) {
+function setup(
+  t: TestContext,
+  reply: object,
+  platform: NodeJS.Platform = 'win32',
+  env: NodeJS.ProcessEnv = {},
+  pids: number[] = [],
+) {
   const dir = mkdtempSync(join(tmpdir(), 'omni 드라이버 '))
   t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 5 }))
   const log = join(dir, 'log')
@@ -48,6 +54,7 @@ function setup(t: TestContext, reply: object, platform: NodeJS.Platform = 'win32
     ],
     capturePath: () => join(dir, 'cap.png'),
     imageSize: async () => ({ widthPx: 200, heightPx: 100 }),
+    pidsOfClass: async (wmClass) => new Set(wmClass === 'memo' ? pids : []),
   })
   const calls = () =>
     existsSync(log)
@@ -149,14 +156,20 @@ test('중립 키 표기를 OS에 맞게 바꾼다', async (t) => {
 test('등록한 앱의 창만 돌려준다', async (t) => {
   const windows = {
     ok: true,
-    data: [windowRow('w-1', 'memo.exe'), windowRow('w-2', 'other.exe'), windowRow('w-3', 'memo')],
+    data: [windowRow('w-1', 'memo.exe'), windowRow('w-2', 'other.exe'), { ...windowRow('w-3', 'python3.12'), pid: 77 }],
   }
   const list = async (platform: NodeJS.Platform, more: object = {}) => {
     const { driver } = setup(t, { 'list-windows': windows, ...more }, platform)
     return (await driver.listWindows('app', { deadlineMs: 10_000 })).map((w) => w.id)
   }
   assert.deepEqual(await list('win32'), ['w-1'])
-  assert.deepEqual(await list('linux'), ['w-3'])
+  // X11은 실행 파일 이름이 아니라 WM_CLASS가 맞는 프로세스로 고른다
+  const x11 = setup(t, { 'list-windows': windows }, 'linux', {}, [77]).driver
+  assert.deepEqual(
+    (await x11.listWindows('app', { deadlineMs: 10_000 })).map((w) => w.id),
+    ['w-3'],
+  )
+  assert.deepEqual(await list('linux'), [])
   assert.deepEqual(await list('darwin', { 'list-apps': { ok: true, data: [{ bundle_id: 'com.y', pid: 7 }] } }), [])
   await assert.rejects(setup(t, {}).driver.listWindows('unknown', { deadlineMs: 1000 }))
 })
@@ -257,7 +270,7 @@ test('창 활성화의 성공 응답은 not_delivered여도 보내지 않은 것
   assert.deepEqual([bad.delivery, bad.errorCode], ['not_sent', 'STALE_OBSERVATION'])
 })
 
-test('macOS에서 목록이 스크롤을 거부하면 감싼 스크롤 영역으로 한 번만 보낸다', async (t) => {
+test('macOS와 X11에서 목록이 스크롤을 거부하면 감싼 스크롤 영역으로 한 번만 보낸다', async (t) => {
   const bounds = { x: 0, y: 0, width: 50, height: 500 }
   const list = { role: 'table', name: '목록', ref_id: 'list', bounds }
   const area = (id: string, ...children: object[]) => ({ role: 'scrollarea', ref_id: id, children })
@@ -273,8 +286,10 @@ test('macOS에서 목록이 스크롤을 거부하면 감싼 스크롤 영역으
   const refused = failed('ACTION_NOT_SUPPORTED', 'not_delivered')
   const nested = [area('other'), area('outer', area('inner', list))]
 
-  const ok = await run('darwin', refused, ...nested)
-  assert.deepEqual([ok.result.delivery, ok.to], ['unverified', ['list', 'inner']])
+  for (const platform of ['darwin', 'linux'] as const) {
+    const ok = await run(platform, refused, ...nested)
+    assert.deepEqual([ok.result.delivery, ok.to], ['unverified', ['list', 'inner']])
+  }
 
   // 보냈을 수도 있으면 다시 보내지 않는다
   const unsure = await run('darwin', failed('ACTION_NOT_SUPPORTED', 'delivery_uncertain'), ...nested)

@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -330,9 +331,15 @@ test('PNG에서 표시점의 중심을 찾는다', () => {
   assert.equal(findMarkers(decodePng(png(50, 50, () => [255, 255, 255]))), undefined)
 })
 
+/** X11용 시험 창은 화면과 GTK가 있어야 뜬다 */
+function canShowGtk(): boolean {
+  const check = "import gi; gi.require_version('Gtk', '3.0'); from gi.repository import Gtk; assert Gtk.init_check()[0]"
+  return spawnSync('/usr/bin/python3', ['-c', check], { env: { ...process.env, GDK_BACKEND: 'x11' } }).status === 0
+}
+
 test(
   '실제 시험 창을 화면에 띄우지 않고 실행해 상태와 명령을 주고받는다',
-  { skip: process.platform !== 'win32' && process.platform !== 'darwin' },
+  { skip: process.platform === 'linux' && !canShowGtk() },
   async (t) => {
     const dir = mkdtempSync(join(tmpdir(), 'omni 시험 창-'))
     const window = new TrialWindow(dir, { hidden: true })

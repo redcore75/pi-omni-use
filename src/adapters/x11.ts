@@ -1,0 +1,172 @@
+import { readFile } from 'node:fs/promises'
+import { connect, type Socket } from 'node:net'
+import { homedir, hostname } from 'node:os'
+import { join } from 'node:path'
+
+const BUTTON_1 = 0x100
+/** 미리 정해진 atom 번호 */
+const WM_CLASS = 67
+const MAX_PROPERTY_WORDS = 4096
+const COOKIE = 'MIT-MAGIC-COOKIE-1'
+const padded = (length: number) => Math.ceil(length / 4) * 4
+
+interface X11 {
+  root: number
+  /** 답이 없는 요청 */
+  send(request: Buffer): void
+  /** 답이 있는 요청 */
+  ask(request: Buffer): Promise<Buffer>
+}
+
+/** 드라이버가 주지 않는 정보와 동작만 X 서버에 직접 요청한다. xdotool 같은 프로그램은 기본 설치가 아니다 */
+async function withX11<T>(env: NodeJS.ProcessEnv, deadlineMs: number, work: (x: X11) => Promise<T>): Promise<T> {
+  // 이 PC의 화면만 다룬다
+  const display = /^(?:unix)?:(\d+)(?:\.\d+)?$/.exec(env.DISPLAY ?? '')?.[1]
+  if (!display) throw new Error('이 PC의 X11 화면이 아님')
+  const socket = connect(`/tmp/.X11-unix/X${display}`)
+  const timer = setTimeout(() => socket.destroy(new Error('시간 초과')), deadlineMs)
+  try {
+    const read = reader(socket)
+    const cookie = findCookie(await readFile(authorityPath(env)).catch(() => Buffer.alloc(0)), display, hostname())
+    socket.write(setupRequest(cookie))
+    const head = await read(8)
+    const setup = await read(head.readUInt16LE(6) * 4)
+    if (head[0] !== 1) throw new Error('X 서버가 연결을 거부함')
+    const root = setup.readUInt32LE(32 + padded(setup.readUInt16LE(16)) + 8 * setup[21]!)
+    const ask = async (request: Buffer): Promise<Buffer> => {
+      socket.write(request)
+      for (;;) {
+        const packet = await read(32)
+        if (packet[0] === 0) throw new Error('X 요청 거부')
+        // 요청하지 않아도 오는 이벤트는 건너뛴다
+        if (packet[0] === 1) return Buffer.concat([packet, await read(packet.readUInt32LE(4) * 4)])
+      }
+    }
+    return await work({ root, send: (request) => void socket.write(request), ask })
+  } finally {
+    clearTimeout(timer)
+    socket.destroy()
+  }
+}
+
+const authorityPath = (env: NodeJS.ProcessEnv) => env.XAUTHORITY || join(env.HOME || homedir(), '.Xauthority')
+
+/** 왼쪽 버튼이 눌려 있을 때만 그 자리에서 뗀다. 누르거나 옮기지 않는다. 끝난 뒤 떼어져 있으면 true */
+export function releaseMouseX11(env: NodeJS.ProcessEnv, deadlineMs: number): Promise<boolean> {
+  return withX11(env, deadlineMs, async (x) => {
+    const pointer = Buffer.from([38, 0, 2, 0, 0, 0, 0, 0])
+    pointer.writeUInt32LE(x.root, 4)
+    const held = async () => ((await x.ask(pointer)).readUInt16LE(24) & BUTTON_1) !== 0
+    if (!(await held())) return true
+    const xtest = await x.ask(named(98, 'XTEST'))
+    if (xtest[8] !== 1) return false
+    const up = Buffer.alloc(36)
+    // FakeInput, 길이 9, ButtonRelease, 왼쪽 버튼
+    up.set([xtest[9]!, 2, 9, 0, 5, 1])
+    x.send(up)
+    return !(await held())
+  }).catch(() => false)
+}
+
+/** WM_CLASS의 두 이름 중 하나가 같은 창을 가진 프로세스. 창 관리자가 아는 창만 본다 */
+export function pidsOfClass(env: NodeJS.ProcessEnv, wmClass: string, deadlineMs: number): Promise<Set<number>> {
+  return withX11(env, deadlineMs, async (x) => {
+    const atom = async (name: string) => (await x.ask(named(16, name, 1))).readUInt32LE(8)
+    const property = async (window: number, name: number) => {
+      const request = Buffer.alloc(24)
+      request.set([20, 0, 6, 0])
+      request.writeUInt32LE(window, 4)
+      request.writeUInt32LE(name, 8)
+      request.writeUInt32LE(MAX_PROPERTY_WORDS, 20)
+      // 목록을 받은 뒤 닫힌 창은 거부된다
+      const reply = await x.ask(request).catch(() => undefined)
+      return reply?.subarray(32, 32 + (reply.readUInt32LE(16) * reply[1]!) / 8) ?? Buffer.alloc(0)
+    }
+    const [list, pid] = [await atom('_NET_CLIENT_LIST'), await atom('_NET_WM_PID')]
+    const windows = await property(x.root, list)
+    const pids = new Set<number>()
+    for (let at = 0; at + 4 <= windows.length; at += 4) {
+      const window = windows.readUInt32LE(at)
+      const names = (await property(window, WM_CLASS)).toString().toLowerCase().split('\0')
+      const owner = await property(window, pid)
+      if (names.includes(wmClass.toLowerCase()) && owner.length === 4) pids.add(owner.readUInt32LE())
+    }
+    return pids
+  })
+}
+
+/** 이름을 보내는 요청(QueryExtension, InternAtom) */
+function named(opcode: number, name: string, flag = 0): Buffer {
+  const out = Buffer.alloc(8 + padded(name.length))
+  out.set([opcode, flag])
+  out.writeUInt16LE(out.length / 4, 2)
+  out.writeUInt16LE(name.length, 4)
+  out.write(name, 8)
+  return out
+}
+
+function setupRequest(cookie: Buffer | undefined): Buffer {
+  const name = Buffer.from(cookie ? COOKIE : '')
+  const data = cookie ?? Buffer.alloc(0)
+  const out = Buffer.alloc(12 + padded(name.length) + padded(data.length))
+  out.write('l')
+  out.writeUInt16LE(11, 2)
+  out.writeUInt16LE(name.length, 6)
+  out.writeUInt16LE(data.length, 8)
+  name.copy(out, 12)
+  data.copy(out, 12 + padded(name.length))
+  return out
+}
+
+/** 인증 파일에서 이 화면의 값을 고른다. 이 PC의 항목, 모든 주소의 항목 순서다 */
+export function findCookie(file: Buffer, display: string, host: string): Buffer | undefined {
+  let at = 0
+  let any: Buffer | undefined
+  const field = () => {
+    const size = file.readUInt16BE(at)
+    at += 2 + size
+    if (at > file.length) throw new RangeError('잘린 파일')
+    return file.subarray(at - size, at)
+  }
+  try {
+    while (at < file.length) {
+      const family = file.readUInt16BE(at)
+      at += 2
+      const [address, number, name, data] = [field().toString(), field().toString(), field().toString(), field()]
+      if (name !== COOKIE || (number !== '' && number !== display)) continue
+      if (family === 256 && address === host) return data
+      if (family === 65535) any ??= data
+    }
+  } catch {
+    // 쓰는 중이거나 잘린 파일이면 읽은 데까지만 쓴다
+  }
+  return any
+}
+
+/** 정한 길이만큼 모일 때까지 기다린다. 연결이 끊기면 실패한다 */
+function reader(socket: Socket): (size: number) => Promise<Buffer> {
+  let buffered = Buffer.alloc(0)
+  let failure: Error | undefined
+  let wake = () => {}
+  socket.on('data', (chunk: Buffer) => {
+    buffered = Buffer.concat([buffered, chunk])
+    wake()
+  })
+  socket.on('error', (error) => {
+    failure = error
+    wake()
+  })
+  socket.on('close', () => {
+    failure ??= new Error('연결 끊김')
+    wake()
+  })
+  return async (size) => {
+    while (buffered.length < size) {
+      if (failure) throw failure
+      await new Promise<void>((resolve) => (wake = resolve))
+    }
+    const out = buffered.subarray(0, size)
+    buffered = buffered.subarray(size)
+    return out
+  }
+}

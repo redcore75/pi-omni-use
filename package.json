@@ -31,6 +31,7 @@
     "test:integration": "node --disable-warning=ExperimentalWarning --test \"tests/integration/**/*.test.ts\"",
     "spike:model": "node --disable-warning=ExperimentalWarning scripts/spike/model/run.ts",
     "spike:driver": "node --disable-warning=ExperimentalWarning scripts/spike/driver/run.ts",
+    "spike:x11": "docker build -q -t pi-omni-use-x11 -f scripts/spike/driver/x11/Dockerfile . && docker run --rm --init --network none pi-omni-use-x11",
     "docs:check": "node scripts/check-docs.mjs",
     "check": "npm run format:check && npm run typecheck && npm test && npm run test:integration && npm run docs:check"
   },

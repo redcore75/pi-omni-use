@@ -12,7 +12,7 @@ interface Box {
   height: number
 }
 
-/** 시험 창이 스스로 기록한 사실. 좌표는 드라이버와 같은 단위(macOS는 point, Windows는 물리 픽셀) */
+/** 시험 창이 스스로 기록한 사실. 좌표는 드라이버와 같은 단위(macOS는 point, 나머지는 물리 픽셀) */
 export interface TrialState {
   tick: number
   command: number
@@ -79,6 +79,8 @@ export const POWERSHELL = join(
 )
 
 export const BUNDLE_ID = 'dev.pi-omni-use.driver-trial'
+/** window.py의 APP_NAME */
+export const WM_CLASS = 'omni-driver-trial'
 
 const beside = (name: string) => fileURLToPath(new URL(name, import.meta.url))
 
@@ -112,6 +114,10 @@ function startWindow(dir: string, hidden: boolean): ChildProcess {
   if (process.platform === 'darwin') {
     const args = [beside('./window.json'), dir, String(process.pid), ...(hidden ? ['--hidden'] : [])]
     return spawn(buildMacApp(dir), args, { stdio: 'ignore' })
+  }
+  if (process.platform === 'linux') {
+    const args = [beside('./window.py'), beside('./window.json'), dir, String(process.pid)]
+    return spawn('/usr/bin/python3', [...args, ...(hidden ? ['--hidden'] : [])], { stdio: 'ignore' })
   }
   return spawn(
     POWERSHELL,

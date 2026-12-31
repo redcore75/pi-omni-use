@@ -84,6 +84,8 @@ export interface DriverOptions {
   imageSize(path: string): Promise<{ widthPx: number; heightPx: number }>
   /** 눌린 마우스 버튼을 뗀다. 드라이버에 없는 기능이라 OS별로 넣는다. 떼지 못하면 false */
   releaseMouse?(deadlineMs: number): Promise<boolean>
+  /** X11에서 WM_CLASS가 맞는 창의 프로세스. 드라이버는 실행 파일 이름만 준다(드라이버 매핑 G16) */
+  pidsOfClass?(wmClass: string, deadlineMs: number): Promise<Set<number>>
 }
 
 export class AgentDesktopDriver implements DesktopDriver {
@@ -222,8 +224,13 @@ export class AgentDesktopDriver implements DesktopDriver {
     options: { deadlineMs: number; signal?: AbortSignal },
   ): Promise<(w: Json) => boolean> {
     const app = this.#target(targetId)
-    if (this.#o.platform !== 'darwin') {
-      const name = this.#o.platform === 'win32' ? win32.basename(app) : app
+    if (this.#o.platform === 'linux') {
+      const pids = await this.#o.pidsOfClass?.(app, options.deadlineMs).catch(() => undefined)
+      if (!pids) throw new CuError('DRIVER_FAILED')
+      return (w) => typeof w.pid === 'number' && pids.has(w.pid)
+    }
+    if (this.#o.platform === 'win32') {
+      const name = win32.basename(app)
       return (w) => str(w.app_name).toLowerCase() === name.toLowerCase()
     }
     const data = await this.#query(['list-apps'], options)
@@ -356,7 +363,7 @@ export class AgentDesktopDriver implements DesktopDriver {
   }
 
   /**
-   * macOS의 목록과 표는 스크롤을 거부하고, 감싼 스크롤 영역은 -i 조회에 나오지 않는다(드라이버 매핑 G15).
+   * macOS와 X11의 목록은 스크롤을 거부한다. macOS는 감싼 스크롤 영역이 -i 조회에 나오지 않는다(드라이버 매핑 G15).
    * 보내지 않은 것이 확실할 때만 전체 구조에서 상위 영역을 찾아 그쪽으로 보낸다.
    */
   async #scroll(
@@ -372,7 +379,7 @@ export class AgentDesktopDriver implements DesktopDriver {
       this.#action(['scroll', to, '--direction', direction, '--amount', String(amount)], { ...options, deadlineMs })
     const first = await send(ref, options.deadlineMs)
     const refused = first.delivery === 'not_sent' && first.errorCode === 'NOT_SUPPORTED'
-    if (this.#o.platform !== 'darwin' || !refused) return first
+    if (this.#o.platform === 'win32' || !refused) return first
     const area = await this.#scrollArea(windowId, ref, left()).catch(() => undefined)
     if (!area || left() < MIN_SCROLL_MS) return first
     return { ...(await send(area, left())), elapsedMs: Math.round(performance.now() - from) }
