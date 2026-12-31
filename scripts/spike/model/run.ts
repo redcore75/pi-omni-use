@@ -1,8 +1,9 @@
-import { mkdirSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join, resolve } from 'node:path'
 import { parseArgs } from 'node:util'
 import { type Api, type AssistantMessage, type Model } from '@earendil-works/pi-ai'
-import { ModelRuntime, VERSION } from '@earendil-works/pi-coding-agent'
+import { discoverAndLoadExtensions, ModelRuntime, VERSION } from '@earendil-works/pi-coding-agent'
 import { MIN_CONTEXT, modelProblem, remoteHost } from '../../../src/pi-adapter/model.ts'
 import type { Lang } from './texts.ts'
 import {
@@ -23,6 +24,7 @@ const HELP = `모델 시험(A-4). 합성 화면과 문장만 보내고, 실제 �
   npm run spike:model -- --model <provider>/<모델 ID>
 
   --list             조건에 맞고 인증된 모델 목록
+  --extension <폴더> 모델을 제공하는 Pi 확장. 설치된 다른 확장은 불러오지 않는다
   --only <항목>      tools, recovery, box, context 중 하나 이상(쉼표). 기본은 전부
   --lang <언어>      ko, en 또는 ko,en. 기본은 ko,en. box는 첫 언어만 쓴다
   --repeat <횟수>    반복 횟수. 기본 1, 기준선은 3 이상
@@ -45,6 +47,7 @@ function readArgs() {
       help: { type: 'boolean' },
       list: { type: 'boolean' },
       model: { type: 'string' },
+      extension: { type: 'string' },
       only: { type: 'string', default: PARTS.join() },
       lang: { type: 'string', default: 'ko,en' },
       repeat: { type: 'string', default: '1' },
@@ -116,10 +119,29 @@ async function main(): Promise<number> {
   }
   const runtime = await ModelRuntime.create()
   try {
+    if (args.extension) await addProviders(runtime, resolve(args.extension))
     if (args.list) return await listModels(runtime)
     return await trial(runtime, args, args.model ?? '')
   } finally {
     await runtime.dispose()
+  }
+}
+
+/** 지정한 확장 하나의 provider만 등록한다. 모델 목록은 Pi가 저장해 둔 것을 쓰고 새로 받지 않는다 */
+async function addProviders(runtime: ModelRuntime, path: string): Promise<void> {
+  // 빈 폴더를 주어 사용자의 다른 확장이 함께 실행되지 않게 한다
+  const empty = mkdtempSync(join(tmpdir(), 'omni-model-'))
+  try {
+    const loaded = await discoverAndLoadExtensions([path], empty, empty)
+    if (loaded.errors.length > 0) throw new UsageError(`확장을 불러오지 못했습니다: ${loaded.errors[0]?.error}`)
+    const pending = loaded.runtime.pendingProviderRegistrations
+    const native = loaded.runtime.pendingNativeProviderRegistrations
+    if (pending.length + native.length === 0) throw new UsageError('이 확장은 모델을 제공하지 않습니다.')
+    for (const { name, config } of pending) runtime.registerProvider(name, config)
+    for (const { provider } of native) runtime.registerNativeProvider(provider)
+    await runtime.refresh({ allowNetwork: false })
+  } finally {
+    rmSync(empty, { recursive: true, force: true })
   }
 }
 

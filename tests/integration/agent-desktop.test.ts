@@ -138,10 +138,13 @@ test('실제 입력을 허용한 실행에서만 --headed를 쓴다', async (t) 
   assert.equal(calls().length, 0)
   await act(drag, true)
   await act(click)
+  // 드라이버가 제품의 제한보다 먼저 끝나야 버튼을 누른 채 강제 종료되지 않는다
+  const budget = calls()[0]?.args.at(-1)
+  assert.ok(Number(budget) > 5000 && Number(budget) <= 8500, budget)
   assert.deepEqual(
     calls().map((c) => c.args),
     [
-      ['--headed', 'drag', '--from', 'a', '--to', 'b'],
+      ['--headed', 'drag', '--from', 'a', '--to', 'b', '--timeout-ms', budget],
       ['click', '@s1:e1'],
     ],
   )

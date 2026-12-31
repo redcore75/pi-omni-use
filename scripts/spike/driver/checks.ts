@@ -12,6 +12,8 @@ export interface Trial {
   driver: DesktopDriver
   /** 어댑터가 막는 명령의 응답을 볼 때만 쓴다 */
   call: AgentDesktopDriver['call']
+  /** 제품이 드라이버에서 마지막으로 받은 응답. 제품이 줄인 오류의 원인을 볼 때 쓴다 */
+  last?(): CallResult | undefined
   /** JSON이 아니거나 응답 전체가 필요할 때 쓴다 */
   raw(args: string[], stdin?: string): Promise<string>
   bench: Bench
@@ -337,6 +339,7 @@ export const CHECKS: Check[] = [
 
       async function tryWay(t: Trial, way: Way, window: WindowInfo, tree: Tree, physical: boolean, report: Report) {
         const { before, result, after } = await perform(t, window, way.request(tree), physical)
+        const last = t.last?.()
         const worked = way.done(before, after)
         const refused = !worked && result.delivery === 'not_sent'
         // 기본 방식의 거부는 실패가 아니라 화면 제어가 필요하다는 뜻이다
@@ -344,7 +347,7 @@ export const CHECKS: Check[] = [
         report(
           `${way.name}(${mode(physical)})`,
           verdict,
-          `${worked ? '동작함' : refused ? '거부됨' : '변화 없음'}. ${said(result)}`,
+          `${worked ? '동작함' : refused ? '거부됨' : '변화 없음'}. ${said(result)}${verdict === false ? `. 드라이버 응답 ${last ? answered(last) : '모름'}` : ''}`,
         )
       }
     },

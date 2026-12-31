@@ -16,11 +16,17 @@ import { setTimeout as sleep } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
 import { pngSize } from '../../../src/adapters/desktop-local.ts'
-import { AgentDesktopDriver, bundledDriver, DRIVER_VERSION } from '../../../src/adapters/drivers/agent-desktop.ts'
+import {
+  AgentDesktopDriver,
+  bundledDriver,
+  type CallResult,
+  DRIVER_VERSION,
+} from '../../../src/adapters/drivers/agent-desktop.ts'
 import { osExtras } from '../../../src/adapters/os-extras.ts'
 import { CuError } from '../../../src/core/errors.ts'
 import type { TargetConfig } from '../../../src/schemas/config.ts'
 import { CHECKS, type Finding, runChecks, summarize, TARGET, type Trial, trialWindow } from './checks.ts'
+import { Indicator } from './indicator.ts'
 import { BUNDLE_ID, LAYOUT, POWERSHELL, type TrialState, TrialWindow, WindowClosed, WM_CLASS } from './window.ts'
 
 const HELP = `드라이버 시험(A-3). 시험용 창을 띄우고 그 창만 조작한다.
@@ -84,6 +90,8 @@ async function main(): Promise<number> {
   })
   try {
     console.log(`"${LAYOUT.title}"을 띄우고 그 창만 조작합니다. 멈추려면 그 창을 닫거나 여기서 Ctrl+C를 누르세요.`)
+    if (WINDOWS)
+      console.log('빨간 테두리와 빨간 마우스 커서가 보이는 동안이 제어 중입니다. 끝나면 원래대로 돌아옵니다.')
     if (values.headed)
       console.log('실제 마우스와 키보드도 움직입니다. 저장하지 않은 문서를 닫고, 끝날 때까지 만지지 마세요.')
     else if (!values.lock && !values.elevated)
@@ -140,6 +148,9 @@ async function trial(
     imageSize: pngSize,
     ...osExtras(process.platform, process.env),
   })
+  let last: CallResult | undefined
+  const call = driver.call.bind(driver)
+  driver.call = async (args, more) => (last = await call(args, more))
   const raw = (args: string[], stdin = '') =>
     new Promise<string>((resolve) => {
       const env = { ...process.env, AGENT_DESKTOP_HOME: home }
@@ -154,6 +165,7 @@ async function trial(
       child.stdin?.end(stdin)
     })
   let window: TrialWindow | undefined
+  let indicator: Indicator | undefined
   try {
     if (MAC && (await driver.capabilities(query)).problem === 'permission') return refuse(PERMISSION)
     // 이 프로세스가 갑자기 끝나면 시험 창이 스스로 닫힌다
@@ -161,9 +173,14 @@ async function trial(
     signal.addEventListener('abort', () => void window?.close(), { once: true })
     const state = await window.state()
     if (!state.visible) throw new Error('시험 창이 화면에 나타나지 않았습니다.')
+    if (WINDOWS) {
+      indicator = await Indicator.start(state.pid)
+      if (!indicator) console.log('빨간 테두리와 커서를 표시하지 못했습니다. 시험은 계속합니다.')
+    }
     const t: Trial = {
       driver,
       call: (args, more) => driver.call(args, more),
+      last: () => last,
       raw,
       bench: window,
       headed: options.headed,
@@ -175,6 +192,9 @@ async function trial(
     if (closed) console.log('시험 창이 닫혀 중간에 끝났습니다. 나머지 항목은 실행하지 않았습니다.')
     return closed || findings.some((f) => f.result === 'fail') ? 1 : 0
   } finally {
+    if (indicator && !(await indicator.stop())) {
+      console.log('마우스 커서를 되돌리지 못했습니다. 로그아웃했다가 다시 로그인하면 돌아옵니다.')
+    }
     await window?.close()
     rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 })
   }

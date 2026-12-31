@@ -7,6 +7,7 @@ import { type TestContext, test } from 'node:test'
 import { crc32, deflateSync } from 'node:zlib'
 import { CHECKS, type Finding, runChecks, summarize, type Trial } from '../../scripts/spike/driver/checks.ts'
 import { findMarkers } from '../../scripts/spike/driver/png.ts'
+import { Indicator } from '../../scripts/spike/driver/indicator.ts'
 import {
   type Bench,
   LAYOUT,
@@ -384,5 +385,15 @@ test(
     for (const name of ['swap-other', 'swap-same', 'reset'] as const) await window.command(name)
     await window.close()
     await assert.rejects(window.state(), WindowClosed)
+  },
+)
+
+test(
+  '제어 중 표시를 화면과 커서를 바꾸지 않고 준비하고 끝낸다',
+  { skip: process.platform !== 'win32' && 'Windows 전용' },
+  async () => {
+    const indicator = await Indicator.start(process.pid, { hidden: true })
+    assert.ok(indicator)
+    assert.equal(await indicator.stop(), true)
   },
 )

@@ -45,6 +45,8 @@ const DELIVERY: Record<string, Delivery> = {
   delivered_unverified: 'unverified',
 }
 
+const DRAG_MARGIN_MS = 1500
+
 const CODES: Record<string, ErrorCode> = {
   STALE_REF: 'STALE_OBSERVATION',
   SNAPSHOT_NOT_FOUND: 'STALE_OBSERVATION',
@@ -163,11 +165,18 @@ export class AgentDesktopDriver implements DesktopDriver {
     return result.data
   }
 
-  async #action(args: string[], options: ActionOptions, stdin?: string): Promise<ActionResult> {
+  /** 남은 시간에 맞춰야 하는 명령은 인수를 함수로 준다 */
+  async #action(
+    args: string[] | ((leftMs: number) => string[]),
+    options: ActionOptions,
+    stdin?: string,
+  ): Promise<ActionResult> {
     const from = performance.now()
     if ((await this.#lock(options.deadlineMs)) !== 'unlocked') return locked(from)
-    const result = await this.call([...(options.physicalInput ? ['--headed'] : []), ...args], {
-      deadlineMs: Math.max(0, options.deadlineMs - Math.round(performance.now() - from)),
+    const deadlineMs = Math.max(0, options.deadlineMs - Math.round(performance.now() - from))
+    const command = typeof args === 'function' ? args(deadlineMs) : args
+    const result = await this.call([...(options.physicalInput ? ['--headed'] : []), ...command], {
+      deadlineMs,
       ...(stdin !== undefined ? { stdin } : {}),
     }).catch((): CallResult => ({ kind: 'no_answer' }))
     const elapsedMs = Math.round(performance.now() - from)
@@ -366,7 +375,7 @@ export class AgentDesktopDriver implements DesktopDriver {
       case 'drag':
         if (!options.physicalInput) return refuse('PHYSICAL_INPUT_REQUIRED')
         if (!('ref' in request.from) || !('ref' in request.to)) return refuse('NOT_SUPPORTED')
-        return this.#action(['drag', '--from', request.from.ref, '--to', request.to.ref], options)
+        return this.#drag(request.from.ref, request.to.ref, options)
       case 'focus_window':
         if (!options.physicalInput) return refuse('PHYSICAL_INPUT_REQUIRED')
         return this.#focus(windowId, options)
@@ -452,6 +461,14 @@ export class AgentDesktopDriver implements DesktopDriver {
       .split('+')
       .map((key) => names[key] ?? key)
       .join('+')
+  }
+
+  /** 드라이버의 기본 제한 5초는 느린 PC에서 모자란다. 버튼을 누른 채 강제 종료되지 않게 드라이버가 먼저 끝나게 한다 */
+  #drag(from: string, to: string, options: ActionOptions): Promise<ActionResult> {
+    return this.#action((leftMs) => {
+      const budget = Math.max(500, Math.floor((leftMs - DRAG_MARGIN_MS) / 500) * 500)
+      return ['drag', '--from', from, '--to', to, '--timeout-ms', String(budget)]
+    }, options)
   }
 
   async releaseAll(options: { deadlineMs: number }): Promise<'released' | 'unsupported'> {
