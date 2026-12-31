@@ -8,5 +8,8 @@ node_modules/
 
 .DS_Store
 
+# 에이전트 도구의 로컬 상태
+.omc/
+
 # 모델 시험 결과. 필요한 수치만 검증 기록에 옮긴다
 trial-results/

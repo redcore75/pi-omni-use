@@ -1,5 +1,5 @@
-import { type ChildProcess, spawn } from 'node:child_process'
-import { readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { type ChildProcess, execFileSync, spawn } from 'node:child_process'
+import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
@@ -12,14 +12,16 @@ interface Box {
   height: number
 }
 
-/** 시험 창이 스스로 기록한 사실. 좌표는 화면 물리 픽셀 */
+/** 시험 창이 스스로 기록한 사실. 좌표는 드라이버와 같은 단위(macOS는 point, Windows는 물리 픽셀) */
 export interface TrialState {
   tick: number
   command: number
   pid: number
   visible: boolean
   foreground: boolean
+  /** 앞에 있는 창(macOS는 앱)의 번호. 화면이 잠기면 0 */
   foregroundId: number
+  /** 96이 배율 100% */
   dpi: number
   cursor: { x: number; y: number }
   /** 눌려 있는 마우스 버튼과 수식 키의 가상 키 번호 */
@@ -76,6 +78,52 @@ export const POWERSHELL = join(
   'System32\\WindowsPowerShell\\v1.0\\powershell.exe',
 )
 
+export const BUNDLE_ID = 'dev.pi-omni-use.driver-trial'
+
+const beside = (name: string) => fileURLToPath(new URL(name, import.meta.url))
+
+/** 드라이버가 번들 ID로 앱을 찾으므로 .app으로 만든다. 설치하지 않고 시험이 끝나면 폴더째 지운다 */
+function buildMacApp(dir: string): string {
+  try {
+    // 도구가 없을 때 swiftc를 부르면 설치 창이 뜬다
+    execFileSync('/usr/bin/xcode-select', ['-p'], { stdio: 'ignore' })
+  } catch {
+    throw new Error('Xcode 명령줄 도구가 필요합니다. 터미널에서 xcode-select --install을 실행하세요.')
+  }
+  const contents = join(dir, 'DriverTrial.app', 'Contents')
+  const program = join(contents, 'MacOS', 'DriverTrial')
+  mkdirSync(join(contents, 'MacOS'), { recursive: true })
+  const entries = {
+    CFBundleIdentifier: BUNDLE_ID,
+    CFBundleName: 'DriverTrial',
+    CFBundleExecutable: 'DriverTrial',
+    CFBundlePackageType: 'APPL',
+  }
+  const keys = Object.entries(entries).map(([key, value]) => `<key>${key}</key><string>${value}</string>`)
+  const plist = `<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>${keys.join('')}<key>NSHighResolutionCapable</key><true/></dict></plist>
+`
+  writeFileSync(join(contents, 'Info.plist'), plist)
+  execFileSync('/usr/bin/swiftc', ['-swift-version', '5', '-o', program, beside('./window.swift')], { stdio: 'pipe' })
+  return program
+}
+
+function startWindow(dir: string, hidden: boolean): ChildProcess {
+  if (process.platform === 'darwin') {
+    const args = [beside('./window.json'), dir, String(process.pid), ...(hidden ? ['--hidden'] : [])]
+    return spawn(buildMacApp(dir), args, { stdio: 'ignore' })
+  }
+  return spawn(
+    POWERSHELL,
+    [
+      ...['-NoProfile', '-ExecutionPolicy', 'Bypass', '-STA', '-File', beside('./window.ps1')],
+      ...['-Dir', dir, '-ParentPid', String(process.pid)],
+      ...(hidden ? ['-Hidden'] : []),
+    ],
+    { windowsHide: true, stdio: 'ignore' },
+  )
+}
+
 export class TrialWindow implements Bench {
   readonly #dir: string
   readonly #child: ChildProcess
@@ -84,16 +132,7 @@ export class TrialWindow implements Bench {
 
   constructor(dir: string, options: { hidden?: boolean } = {}) {
     this.#dir = dir
-    const script = fileURLToPath(new URL('./window.ps1', import.meta.url))
-    this.#child = spawn(
-      POWERSHELL,
-      [
-        ...['-NoProfile', '-ExecutionPolicy', 'Bypass', '-STA', '-File', script],
-        ...['-Dir', dir, '-ParentPid', String(process.pid)],
-        ...(options.hidden ? ['-Hidden'] : []),
-      ],
-      { windowsHide: true, stdio: 'ignore' },
-    )
+    this.#child = startWindow(dir, options.hidden ?? false)
     this.#child.on('error', () => (this.#exited = true))
     this.#child.on('exit', () => (this.#exited = true))
   }

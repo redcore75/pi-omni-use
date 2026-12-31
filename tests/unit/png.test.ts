@@ -1,0 +1,44 @@
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+import { decodePng, encodePng, type Pixels, trimShadow } from '../../src/adapters/png.ts'
+
+/** 그림자 여백이 있는 창 캡처. 창 안의 값은 자리마다 다르다 */
+function shot(w: number, h: number, [left, top, right, bottom]: number[], inside = 255): Pixels {
+  const [width, height] = [w + left! + right!, h + top! + bottom!]
+  const data = Buffer.alloc(width * height * 4)
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      const [cx, cy] = [x - left!, y - top!]
+      const hit = cx >= 0 && cy >= 0 && cx < w && cy < h
+      // 둥근 모서리는 투명하다
+      const corner = (cx < 3 || cx >= w - 3) && (cy < 3 || cy >= h - 3)
+      data.set(hit && !corner ? [cx % 256, cy % 256, 7, inside] : [0, 0, 0, 90], (y * width + x) * 4)
+    }
+  }
+  return { width, height, channels: 4, data }
+}
+
+test('T04 캡처의 그림자를 잘라 창의 왼쪽 위가 이미지의 왼쪽 위가 된다', () => {
+  // 첫 값은 macOS 27에서 잰 활성 창의 여백이다
+  for (const [margin, scale] of [
+    [[56, 38, 56, 74], 1],
+    [[20, 12, 20, 30], 1],
+    [[112, 76, 112, 148], 2],
+  ] as const) {
+    const image = decodePng(encodePng(shot(200 * scale, 120 * scale, [...margin])))
+    const out = trimShadow(image, { width: 200, height: 120 })
+    assert.deepEqual([out?.width, out?.height], [200 * scale, 120 * scale])
+    const at = (50 * out!.width + 40) * 4
+    assert.deepEqual([...out!.data.subarray(at, at + 4)], [40, 50, 7, 255])
+  }
+})
+
+test('T04 그림자가 없으면 그대로 쓰고, 창의 범위를 정하지 못하면 거부한다', () => {
+  const window = { width: 200, height: 120 }
+  const exact = shot(200, 120, [0, 0, 0, 0])
+  assert.equal(trimShadow(exact, window), exact)
+  assert.equal(trimShadow(shot(200, 120, [56, 38, 56, 74], 200), window), undefined, '반투명한 창')
+  assert.equal(trimShadow(shot(150, 120, [56, 38, 56, 74]), window), undefined, '크기가 다른 창')
+  const rgb: Pixels = { width: 312, height: 232, channels: 3, data: Buffer.alloc(312 * 232 * 3) }
+  assert.equal(trimShadow(rgb, window), undefined, '투명도가 없는 캡처')
+})

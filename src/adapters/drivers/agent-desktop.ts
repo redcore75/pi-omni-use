@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process'
+import { readFile, writeFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { dirname, join, win32 } from 'node:path'
 import { CuError, type ErrorCode } from '../../core/errors.ts'
@@ -17,6 +18,7 @@ import type {
   WindowInfo,
 } from '../../core/ports.ts'
 import type { TargetConfig } from '../../schemas/config.ts'
+import { decodePng, encodePng, trimShadow } from '../png.ts'
 
 /** 원천: 드라이버 매핑. agent-desktop 1.4.1, 응답 형식 2.7 */
 export const DRIVER_VERSION = '1.4.1'
@@ -290,6 +292,7 @@ export class AgentDesktopDriver implements DesktopDriver {
     const windowBounds = this.#rect(window?.bounds)
     if (!windowBounds) throw new CuError('STALE_OBSERVATION')
     await this.#query(['screenshot', '--window-id', windowId, path], options)
+    if (this.#o.platform === 'darwin') await removeShadow(path, windowBounds)
     return { windowId, path, ...(await this.#o.imageSize(path)), windowBounds }
   }
 
@@ -356,6 +359,14 @@ export class AgentDesktopDriver implements DesktopDriver {
   async releaseAll(): Promise<'unsupported'> {
     return 'unsupported'
   }
+}
+
+/** 그림자가 남으면 이미지에서 고른 자리와 실제로 누르는 자리가 어긋난다 */
+async function removeShadow(path: string, window: Rect): Promise<void> {
+  const image = decodePng(await readFile(path))
+  const trimmed = trimShadow(image, window)
+  if (!trimmed) throw new CuError('CAPTURE_FAILED', '캡처에서 창의 범위를 찾지 못했습니다')
+  if (trimmed !== image) await writeFile(path, encodePng(trimmed))
 }
 
 const xy = (place: Place) => ('windowPoint' in place ? `${place.windowPoint.x},${place.windowPoint.y}` : '')

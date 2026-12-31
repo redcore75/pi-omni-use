@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict'
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { type TestContext, test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { AgentDesktopDriver, bundledDriver, DRIVER_VERSION } from '../../src/adapters/drivers/agent-desktop.ts'
+import { decodePng, encodePng } from '../../src/adapters/png.ts'
 import type { ActionRequest } from '../../src/core/ports.ts'
 
 const script = fileURLToPath(new URL('../fixtures/fake-agent-desktop.mjs', import.meta.url))
@@ -216,4 +217,28 @@ test('D01 npm으로 설치한 드라이버가 전역 설치 없이 JSON으로 �
   const result = await driver.call(['version'], { deadlineMs: 20_000 })
   assert.ok(result.kind === 'answer' && result.ok)
   assert.equal((result.data as { version: string }).version, DRIVER_VERSION)
+})
+
+test('T04 macOS 캡처는 그림자를 잘라 낸 파일을 돌려준다', async (t) => {
+  const bounds = { x: 0, y: 0, width: 100, height: 50 }
+  const reply = { 'list-windows': { ok: true, data: [{ id: 'w-1', bounds }] }, screenshot: { ok: true, data: {} } }
+  const [width, height] = [212, 162]
+  const data = Buffer.alloc(width * height * 4)
+  for (let y = 38; y < 88; y++) for (let x = 56; x < 156; x++) data.set([1, 2, 3, 255], (y * width + x) * 4)
+  const shadowed = encodePng({ width, height, channels: 4, data })
+
+  const mac = setup(t, reply, 'darwin')
+  writeFileSync(join(mac.dir, 'cap.png'), shadowed)
+  const { path } = await mac.driver.capture('w-1', { deadlineMs: 5000 })
+  const image = decodePng(readFileSync(path))
+  assert.deepEqual([image.width, image.height], [100, 50])
+
+  data.fill(0)
+  writeFileSync(join(mac.dir, 'cap.png'), encodePng({ width, height, channels: 4, data }))
+  await assert.rejects(mac.driver.capture('w-1', { deadlineMs: 5000 }), { code: 'CAPTURE_FAILED' })
+
+  const win = setup(t, reply)
+  writeFileSync(join(win.dir, 'cap.png'), shadowed)
+  await win.driver.capture('w-1', { deadlineMs: 5000 })
+  assert.deepEqual(readFileSync(join(win.dir, 'cap.png')), shadowed)
 })

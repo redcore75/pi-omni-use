@@ -1,5 +1,14 @@
 import { execFile } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs'
 import { homedir, release, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createInterface } from 'node:readline/promises'
@@ -10,9 +19,9 @@ import { AgentDesktopDriver, bundledDriver, DRIVER_VERSION } from '../../../src/
 import { CuError } from '../../../src/core/errors.ts'
 import type { TargetConfig } from '../../../src/schemas/config.ts'
 import { CHECKS, type Finding, runChecks, summarize, TARGET, type Trial, trialWindow } from './checks.ts'
-import { LAYOUT, POWERSHELL, type TrialState, TrialWindow, WindowClosed } from './window.ts'
+import { BUNDLE_ID, LAYOUT, POWERSHELL, type TrialState, TrialWindow, WindowClosed } from './window.ts'
 
-const HELP = `드라이버 시험(A-3, Windows). 시험용 창을 띄우고 그 창만 조작한다.
+const HELP = `드라이버 시험(A-3, Windows와 macOS). 시험용 창을 띄우고 그 창만 조작한다.
 
   npm run spike:driver
   npm run spike:driver -- --headed
@@ -20,10 +29,11 @@ const HELP = `드라이버 시험(A-3, Windows). 시험용 창을 띄우고 그 
   --headed         실제 마우스와 키보드를 쓰는 확인도 한다. 끝날 때까지 PC를 쓰지 않는다
   --only <ID>      D03,D05처럼 고른 항목만
   --lock           화면을 직접 잠갔다가 풀어 D09를 확인한다. 이 확인만 한다
-  --elevated       관리자 권한으로 연 메모장을 조회만 한다. 이 확인만 한다
+  --elevated       관리자 권한으로 연 메모장을 조회만 한다. 이 확인만 한다(Windows)
   --out <폴더>     결과 폴더. 기본은 trial-results`
 
 const ELEVATED = 'elevated'
+const MAC = process.platform === 'darwin'
 const query = { deadlineMs: 10_000 }
 
 async function main(): Promise<number> {
@@ -46,11 +56,12 @@ async function main(): Promise<number> {
   const wrong = only?.filter((id) => !known.includes(id)) ?? []
   if (wrong.length > 0) return refuse(`--only는 ${known.join(', ')} 중에서 고르세요: ${wrong.join(', ')}`)
   if (values.lock && values.elevated) return refuse('--lock과 --elevated는 따로 실행하세요.')
-  if (process.platform !== 'win32') {
-    return refuse('시험용 창은 아직 Windows만 지원합니다. macOS와 X11은 장비가 정해지면 추가합니다.')
+  if (process.platform !== 'win32' && !MAC) {
+    return refuse('시험용 창은 Windows와 macOS만 지원합니다. X11은 장비가 정해지면 추가합니다.')
   }
+  if (values.elevated && MAC) return refuse('--elevated는 Windows에서만 씁니다.')
   // 사람이 보고 있을 때만 화면을 조작한다
-  if (!process.stdin.isTTY || !process.stdout.isTTY) return refuse('PowerShell이나 명령 프롬프트에서 직접 실행하세요.')
+  if (!process.stdin.isTTY || !process.stdout.isTTY) return refuse('터미널에서 직접 실행하세요.')
 
   const terminal = createInterface({ input: process.stdin, output: process.stdout })
   // 입력을 기다리는 동안에는 Ctrl+C가 프로세스가 아니라 여기로 온다
@@ -82,6 +93,9 @@ async function main(): Promise<number> {
   }
 }
 
+const PERMISSION = `이 터미널 앱에 권한이 없어 시작하지 않았습니다.
+시스템 설정 > 개인정보 보호 및 보안에서 "손쉬운 사용"과 "화면 기록"을 허용하고 터미널 앱을 다시 여세요.`
+
 function refuse(message: string): number {
   console.error(message)
   return 2
@@ -97,10 +111,14 @@ async function trial(
   signal: AbortSignal,
   work: (t: Trial) => Promise<Outcome>,
 ): Promise<number> {
-  const dir = mkdtempSync(join(tmpdir(), 'omni-driver-'))
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), 'omni-driver-')))
   const home = join(dir, 'driver')
   const command = bundledDriver()
-  const app = (id: string, path: string): TargetConfig => ({ id, kind: 'desktop', app: { windows: { path } } })
+  const app = (id: string, path: string): TargetConfig => ({
+    id,
+    kind: 'desktop',
+    app: { windows: { path }, macos: { bundleId: BUNDLE_ID } },
+  })
   let captures = 0
   const driver = new AgentDesktopDriver({
     command,
@@ -124,10 +142,12 @@ async function trial(
       child.stdin?.on('error', () => {})
       child.stdin?.end(stdin)
     })
-  const window = new TrialWindow(dir)
-  // 이 프로세스가 갑자기 끝나면 시험 창이 스스로 닫힌다
-  signal.addEventListener('abort', () => void window.close(), { once: true })
+  let window: TrialWindow | undefined
   try {
+    if (MAC && (await driver.capabilities(query)).problem === 'permission') return refuse(PERMISSION)
+    // 이 프로세스가 갑자기 끝나면 시험 창이 스스로 닫힌다
+    window = new TrialWindow(dir)
+    signal.addEventListener('abort', () => void window?.close(), { once: true })
     const state = await window.state()
     if (!state.visible) throw new Error('시험 창이 화면에 나타나지 않았습니다.')
     const t: Trial = {
@@ -144,7 +164,7 @@ async function trial(
     if (closed) console.log('시험 창이 닫혀 중간에 끝났습니다. 나머지 항목은 실행하지 않았습니다.')
     return closed || findings.some((f) => f.result === 'fail') ? 1 : 0
   } finally {
-    await window.close()
+    await window?.close()
     rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 })
   }
 }
@@ -158,7 +178,11 @@ function save(
   const report = {
     date: new Date().toISOString(),
     driver: `agent-desktop ${DRIVER_VERSION}`,
-    environment: { os: `Windows ${release()}`, node: process.version, scale: state.dpi / 96 },
+    environment: {
+      os: `${MAC ? 'macOS, Darwin' : 'Windows'} ${release()}`,
+      node: process.version,
+      scale: state.dpi / 96,
+    },
     headed: options.headed,
     completed: !closed,
     findings,
@@ -193,7 +217,7 @@ type Terminal = ReturnType<typeof createInterface>
 
 async function lockTrial(t: Trial, terminal: Terminal): Promise<Outcome> {
   const window = await trialWindow(t)
-  await terminal.question('Enter를 누른 뒤 바로 Win+L로 잠그고, 20초쯤 뒤에 푸세요. ')
+  await terminal.question(`Enter를 누른 뒤 바로 ${MAC ? 'Control+Command+Q' : 'Win+L'}로 잠그고, 20초쯤 뒤에 푸세요. `)
   const findings: Finding[] = []
   const seen = new Set<string>()
   let clicked = false

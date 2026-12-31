@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -74,7 +74,8 @@ test('OS마다 정해진 앱 디렉터리를 쓴다', () => {
 })
 
 test('T30 상대 경로, 네트워크, Git 저장소 안, 심볼릭 링크는 저장 위치로 거부한다', (t) => {
-  const dir = mkdtempSync(join(tmpdir(), 'omni 경로 '))
+  // macOS의 임시 폴더는 심볼릭 링크(/var) 아래에 있다
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), 'omni 경로 ')))
   t.after(() => rmSync(dir, { recursive: true, force: true }))
   assert.equal(dataDirProblem(join(dir, '없는 폴더')), undefined)
   mkdirSync(join(dir, 'repo', '.git'), { recursive: true })

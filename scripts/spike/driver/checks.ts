@@ -1,8 +1,9 @@
 import { readFile } from 'node:fs/promises'
 import type { AgentDesktopDriver, CallResult } from '../../../src/adapters/drivers/agent-desktop.ts'
 import { DRIVER_VERSION } from '../../../src/adapters/drivers/agent-desktop.ts'
+import { decodePng } from '../../../src/adapters/png.ts'
 import type { ActionRequest, ActionResult, DesktopDriver, Tree, TreeNode, WindowInfo } from '../../../src/core/ports.ts'
-import { decodePng, findMarkers } from './png.ts'
+import { findMarkers } from './png.ts'
 import { type Bench, LAYOUT, type TrialState, WindowClosed } from './window.ts'
 
 export const TARGET = 'trial'
@@ -57,6 +58,13 @@ function named(tree: Tree, name: string): TreeNode {
   const found = tree.nodes.filter((n) => n.name === name)
   if (found.length !== 1) throw new Error(`"${name}" 요소가 ${found.length}개입니다`)
   return found[0]!
+}
+
+/** 목록 항목은 행과 그 안의 글자가 같은 이름으로 나올 수 있다. 어느 쪽을 눌러도 같은 자리다 */
+function firstNamed(tree: Tree, name: string): TreeNode {
+  const found = tree.nodes.find((n) => n.name === name)
+  if (!found) throw new Error(`"${name}" 요소가 없습니다`)
+  return found
 }
 
 async function locate(t: Trial, name: string): Promise<{ window: WindowInfo; ref: string; node: TreeNode }> {
@@ -252,8 +260,8 @@ export const CHECKS: Check[] = [
       const ways: Way[] = [
         {
           name: '더블클릭',
-          direct: (_w, tree) => ['double-click', named(tree, item).ref],
-          request: (tree) => ({ kind: 'double_click', at: { ref: named(tree, item).ref } }),
+          direct: (_w, tree) => ['double-click', firstNamed(tree, item).ref],
+          request: (tree) => ({ kind: 'double_click', at: { ref: firstNamed(tree, item).ref } }),
           done: (a, b) => b.doubleClicks > a.doubleClicks,
         },
         {
@@ -286,7 +294,7 @@ export const CHECKS: Check[] = [
         {
           name: '단축키 primary+s',
           request: () => ({ kind: 'key', keys: 'primary+s' }),
-          done: (_a, b) => b.keys.some((k) => k.includes('S') && k.includes('Control')),
+          done: (_a, b) => b.keys.some((k) => /\bS\b/.test(k) && /Control|Command/.test(k)),
         },
       ]
       for (const way of ways) {

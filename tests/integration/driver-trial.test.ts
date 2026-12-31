@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { type TestContext, test } from 'node:test'
 import { crc32, deflateSync } from 'node:zlib'
 import { CHECKS, type Finding, runChecks, summarize, type Trial } from '../../scripts/spike/driver/checks.ts'
-import { decodePng, findMarkers } from '../../scripts/spike/driver/png.ts'
+import { findMarkers } from '../../scripts/spike/driver/png.ts'
 import {
   type Bench,
   LAYOUT,
@@ -15,6 +15,7 @@ import {
   WindowClosed,
 } from '../../scripts/spike/driver/window.ts'
 import type { CallResult } from '../../src/adapters/drivers/agent-desktop.ts'
+import { decodePng } from '../../src/adapters/png.ts'
 import type {
   ActionRequest,
   ActionResult,
@@ -134,7 +135,8 @@ class Fake implements Bench {
       ...(i.kind === 'password' && !this.faults.showsPassword ? { secure: true } : {}),
     }))
     const item = { id: 'item', ref: 'item', role: 'listitem', name: '항목 목록 02', enabled: true, visible: true }
-    return [...nodes, item]
+    // macOS에서는 행과 글자가 같은 이름으로 나온다
+    return [...nodes, item, { ...item, id: 'item-text', ref: 'item-text' }]
   }
 
   #click(id: string): Delivery {
@@ -329,7 +331,7 @@ test('PNG에서 표시점의 중심을 찾는다', () => {
 
 test(
   '실제 시험 창을 화면에 띄우지 않고 실행해 상태와 명령을 주고받는다',
-  { skip: process.platform !== 'win32' },
+  { skip: process.platform !== 'win32' && process.platform !== 'darwin' },
   async (t) => {
     const dir = mkdtempSync(join(tmpdir(), 'omni 시험 창-'))
     const window = new TrialWindow(dir, { hidden: true })
