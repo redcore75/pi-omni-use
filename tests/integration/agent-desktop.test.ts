@@ -416,3 +416,36 @@ test('releaseAll은 버튼을 떼지 못하면 성공으로 답하지 않는다'
   assert.equal(await create(async () => true).releaseAll(options), 'released')
   await assert.rejects(create(async () => false).releaseAll(options), { code: 'DRIVER_FAILED' })
 })
+
+test('조작할 수 없는 글자를 읽되 버튼 안의 글자, 아이콘, 숨은 글자, 암호는 뺀다', async (t) => {
+  const text = (name: string, more: object = {}) => ({ role: 'statictext', name, ...more })
+  const tree = {
+    role: 'window',
+    children: [
+      text('식은 12 +'),
+      text('표시는 12', { ref_id: 'e1' }),
+      { role: 'button', name: '1', ref_id: 'e2', children: [text('하나')] },
+      { role: 'listitem', name: '', ref_id: 'e3', children: [text('이름 없는 행의 글자')] },
+      text('\uE948'),
+      text('숨김', { states: ['offscreen'] }),
+      text('접힘', { bounds: { x: 0, y: 0, width: 0, height: 0 } }),
+      { role: 'group', states: ['secure'], children: [text('비밀')] },
+    ],
+  }
+  const { driver } = setup(t, { snapshot: { ok: true, data: { complete: true, tree } } })
+  const read = await driver.getTree('w-1', { deadlineMs: 5000 })
+  assert.deepEqual(read.texts, ['식은 12 +', '이름 없는 행의 글자'])
+  assert.deepEqual(
+    read.nodes.map((n) => n.ref),
+    ['e1', 'e2', 'e3'],
+  )
+})
+
+test('글자까지 읽기에 너무 큰 화면이면 조작할 수 있는 요소만 다시 읽는다', async (t) => {
+  const { driver, calls } = setup(t, { snapshot: failed('TREE_TOO_LARGE') })
+  await assert.rejects(driver.getTree('w-1', { deadlineMs: 5000 }), { code: 'OBSERVATION_INCOMPLETE' })
+  assert.deepEqual(
+    calls().map((c) => c.args.includes('-i')),
+    [false, true],
+  )
+})

@@ -86,3 +86,21 @@ test('T27-01, 02, 08 대상을 하나로 정할 수 없으면 거부한다', () 
   assert.throws(() => refind(target, tree([], false)), { code: 'OBSERVATION_INCOMPLETE' })
   assert.throws(() => refind(target, tree([{ ...target, enabled: false }])), { code: 'TARGET_NOT_READY' })
 })
+
+test('T03 조작할 수 없는 글자는 따로 보내고 다음에는 바뀐 것만 보낸다', async () => {
+  const { driver, observe } = setup()
+  driver.texts = ['식은 12', '표준']
+  assert.deepEqual((await observe()).texts, ['식은 12', '표준'])
+  const same = await observe()
+  assert.deepEqual([same.texts, same.note], [undefined, SAME_ELEMENTS])
+  driver.texts = ['식은 12 +', '표준']
+  const next = await observe()
+  assert.deepEqual([next.texts, next.removedTexts, next.note], [['식은 12 +'], ['식은 12'], undefined])
+  assert.deepEqual((await observe('표준')).texts, ['표준'])
+
+  driver.texts = Array.from({ length: 100 }, (_, i) => `${i} ${'가'.repeat(60)}`)
+  driver.nodes = Array.from({ length: 30 }, (_, i) => button(`${i}${'가'.repeat(70)}`))
+  const long = await observe()
+  assert.ok(Buffer.byteLength(JSON.stringify(long)) <= 4096)
+  assert.ok((long.elements as Element[]).length > 5, '글자가 요소를 밀어내지 않는다')
+})

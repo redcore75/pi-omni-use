@@ -61,7 +61,7 @@ export const ActParams = Type.Object({
 export const WaitParams = Type.Object({
   condition: Type.Enum(['element_visible', 'text_changed', 'window_changed', 'duration'], {
     description:
-      'element_visible: an element whose label contains value appears. text_changed: any element changes. ' +
+      'element_visible: an element or text containing value appears. text_changed: any element or text changes. ' +
       'window_changed: the window or its title changes. duration: just wait.',
   }),
   value: Type.Optional(Type.String({ maxLength: 200, description: 'Only for element_visible.' })),

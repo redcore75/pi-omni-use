@@ -42,6 +42,8 @@ export interface Tree {
   windowId: string
   complete: boolean
   nodes: TreeNode[]
+  /** 조작할 수 없는 글자. 요소의 이름과 겹치는 것은 뺀다. 드라이버가 읽지 못하면 없다 */
+  texts?: string[]
 }
 
 export interface Capture {

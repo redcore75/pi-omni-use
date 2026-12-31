@@ -251,7 +251,9 @@ export class Controller {
           actionId: outcome.actionId,
           delivery: outcome.delivery,
           ...(error ? { error, next: NEXT[error] } : {}),
-          ...(outcome.status === 'FAILED' && !error ? { note: 'Sent, but the screen did not change.' } : {}),
+          ...(outcome.status === 'FAILED' && !error
+            ? { note: 'Sent, but no change was found. It may still have worked. Check before doing it again.' }
+            : {}),
           ...(after ? { observation: this.#mustTracker().render(after) } : {}),
         },
       }
@@ -269,11 +271,12 @@ export class Controller {
       if (met) await clock.sleep(until - clock.now(), signal)
       let { observation } = await this.#look(run, 'structure')
       const holds = (now: Observation): boolean => {
-        if (args.condition === 'element_visible') return now.elements.some((e) => e.label.includes(args.value ?? ''))
+        if (args.condition === 'element_visible')
+          return [...now.elements.map((e) => e.label), ...now.texts].some((label) => label.includes(args.value ?? ''))
         if (args.condition === 'window_changed') {
           return now.window.id !== first?.window.id || now.window.title !== first.window.title
         }
-        return JSON.stringify(now.elements) !== JSON.stringify(first?.elements)
+        return JSON.stringify([now.elements, now.texts]) !== JSON.stringify([first?.elements, first?.texts])
       }
       while (!met && !(met = holds(observation)) && clock.now() < until && !signal?.aborted) {
         await clock.sleep(POLL_MS, signal)

@@ -23,6 +23,7 @@ export const button = (name: string, more: Partial<TreeNode> = {}): TreeNode => 
 export class MockDriver implements DesktopDriver {
   nodes: TreeNode[] = [button('저장'), { ...button('본문'), role: 'textfield', value: '' }]
   complete = true
+  texts: string[] = []
   windows: WindowInfo[] = [
     {
       id: 'w1',
@@ -74,7 +75,7 @@ export class MockDriver implements DesktopDriver {
 
   async getTree(windowId: string): Promise<Tree> {
     if (!this.windows.some((w) => w.id === windowId)) throw new Error('창 없음')
-    return { windowId, complete: this.complete, nodes: structuredClone(this.nodes) }
+    return { windowId, complete: this.complete, nodes: structuredClone(this.nodes), texts: [...this.texts] }
   }
 
   async capture(windowId: string): Promise<Capture> {

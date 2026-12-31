@@ -399,3 +399,17 @@ test('T15 재개한 뒤 이미 보낸 것과 같은 조작이면 보내기 전�
   assert.equal((await press()).ok, true, '한 번 허용한 조작은 다시 묻지 않는다')
   assert.deepEqual([sent(), f.asked.length], [6, 2])
 })
+
+test('요소는 그대로이고 글자만 바뀌어도 조작이 통한 것으로 본다', async () => {
+  const f = await running()
+  f.driver.texts = ['식은 12']
+  f.driver.onAct = () => void (f.driver.texts = ['식은 12 +'])
+  const { id, el } = await f.look()
+  const result = await f.act({ action: 'click', observationId: id, elementId: el('저장') })
+  assert.deepEqual([result.ok, result.observation.texts], [true, ['식은 12 +']])
+
+  f.driver.onAct = () => {}
+  const again = await f.look()
+  const nothing = await f.act({ action: 'click', observationId: again.id, elementId: again.el('저장') })
+  assert.match(nothing.note, /may still have worked/)
+})

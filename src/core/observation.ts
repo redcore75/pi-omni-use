@@ -18,12 +18,16 @@ export interface Observation {
   complete: boolean
   nodes: Map<string, TreeNode>
   elements: Element[]
+  texts: string[]
   /** 화면이 같은지 비교하는 값 */
   signature: string
   transform?: ImageTransform
 }
 
 const MAX_LABEL = 80
+const MAX_TEXTS = 15
+/** 요소를 밀어내지 않도록 글자에 쓰는 몫 */
+const TEXT_SHARE = 0.15
 /** 빈 변경분만 보내면 모델이 요소가 없는 화면으로 읽는다 */
 export const SAME_ELEMENTS = 'Elements are the same as in the previous observation. Keep using their IDs.'
 const clip = (text: string) => (text.length > MAX_LABEL ? `${text.slice(0, MAX_LABEL - 1)}…` : text)
@@ -37,6 +41,7 @@ const bytes = (value: unknown) => new TextEncoder().encode(JSON.stringify(value)
 export class ObservationTracker {
   #latest: Observation | undefined
   #shown: Element[] = []
+  #shownTexts: string[] = []
   #ids = new Map<string, string>()
   #nextId = 1
   #revision = 0
@@ -87,6 +92,7 @@ export class ObservationTracker {
         ...(node.value !== undefined && !node.secure ? { value: clip(node.value) } : {}),
       })
     }
+    const texts = (tree.texts ?? []).map(clip)
     this.#latest = {
       id: this.#newId(),
       targetId: this.#targetId,
@@ -95,7 +101,8 @@ export class ObservationTracker {
       complete: tree.complete,
       nodes,
       elements,
-      signature: JSON.stringify([window.id, window.title, elements]),
+      texts,
+      signature: JSON.stringify([window.id, window.title, elements, texts]),
       ...(transform ? { transform } : {}),
     }
     return this.#latest
@@ -115,28 +122,53 @@ export class ObservationTracker {
       const found = observation.elements.filter((e) =>
         `${e.role} ${e.label} ${e.value ?? ''}`.toLocaleLowerCase().includes(needle),
       )
-      const { items, truncated } = this.#fit(head, 'elements', found, this.#limits.maxBytes)
+      const texts = this.#fitTexts(observation.texts.filter((t) => t.toLocaleLowerCase().includes(needle)))
+      const { items, truncated } = this.#fit({ ...head, ...texts }, 'elements', found, this.#limits.maxBytes)
       // 일부만 보여 주므로 다음 변경분의 기준으로 쓰지 않는다
       this.#baseVisible = false
-      return { ...head, query, elements: items, truncated }
+      return { ...head, query, elements: items, ...texts, truncated }
     }
 
-    const full = this.#fit(head, 'elements', observation.elements, this.#limits.maxBytes)
+    const texts = this.#fitTexts(observation.texts)
+    const full = this.#fit({ ...head, ...texts }, 'elements', observation.elements, this.#limits.maxBytes)
     const wasVisible = this.#baseVisible
     const before = this.#shown
+    const oldTexts = new Set(this.#shownTexts)
     this.#shown = full.items
+    this.#shownTexts = observation.texts
     this.#baseVisible = true
     if (!needsFull({ baseVisible: wasVisible, deltasSinceFull: this.#deltas, maxDeltas: this.#limits.maxDeltas })) {
       const changed = diff(before, full.items)
-      const same = changed.changes.length + changed.removed.length === 0
-      const delta = { ...head, ...changed, ...(same ? { note: SAME_ELEMENTS } : {}), truncated: full.truncated }
+      const now = new Set(observation.texts)
+      const added = this.#fitTexts(observation.texts.filter((t) => !oldTexts.has(t)))
+      const gone = this.#fitTexts([...oldTexts].filter((t) => !now.has(t))).texts
+      const same = changed.changes.length + changed.removed.length === 0 && !added.texts && !gone
+      const delta = {
+        ...head,
+        ...changed,
+        ...added,
+        ...(gone ? { removedTexts: gone } : {}),
+        ...(same ? { note: SAME_ELEMENTS } : {}),
+        truncated: full.truncated,
+      }
       if (bytes(delta) <= this.#limits.maxDeltaBytes) {
         this.#deltas++
         return delta
       }
     }
     this.#deltas = 0
-    return { ...head, elements: full.items, truncated: full.truncated }
+    return { ...head, elements: full.items, ...texts, truncated: full.truncated }
+  }
+
+  #fitTexts(all: string[]): { texts?: string[] } {
+    const texts: string[] = []
+    let used = 0
+    for (const text of all.slice(0, MAX_TEXTS)) {
+      used += bytes(text) + 1
+      if (used > this.#limits.maxBytes * TEXT_SHARE * this.#scale) break
+      texts.push(text)
+    }
+    return texts.length > 0 ? { texts } : {}
   }
 
   #fit(head: object, key: string, all: Element[], maxBytes: number): { items: Element[]; truncated: boolean } {

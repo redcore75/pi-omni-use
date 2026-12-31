@@ -281,15 +281,21 @@ export class AgentDesktopDriver implements DesktopDriver {
   ): Promise<Tree> {
     const scope = options.rootRef ? ['--root', options.rootRef] : ['--window-id', windowId]
     const wait = ['--timeout-ms', String(Math.max(500, options.deadlineMs - 1000))]
-    const data = await this.#query(
-      ['snapshot', ...scope, '-i', '--include-bounds', '--max-depth', '50', ...wait],
-      options,
-    )
+    const read = (...only: string[]) =>
+      this.#query(['snapshot', ...scope, ...only, '--include-bounds', '--max-depth', '50', ...wait], options)
+    // 글자까지 읽지 못할 만큼 큰 화면이면 조작할 수 있는 요소만 읽는다
+    const all = await read().catch((error: unknown) => {
+      if (error instanceof CuError && error.code === 'OBSERVATION_INCOMPLETE') return undefined
+      throw error
+    })
+    const data = isObject(all) && all.complete === true ? all : await read('-i')
     if (!isObject(data) || !isObject(data.tree)) throw new CuError('DRIVER_FAILED')
     const nodes: TreeNode[] = []
     this.#seen.clear()
     this.#collect(data.tree, nodes)
-    return { windowId, complete: data.complete === true, nodes }
+    const known = new Set(nodes.flatMap((n) => [n.name, n.value]))
+    const texts = [...new Set(textsIn(data.tree))].filter((text) => !known.has(text))
+    return { windowId, complete: data.complete === true, nodes, texts }
   }
 
   #collect(node: Json, out: TreeNode[]): void {
@@ -477,6 +483,20 @@ export class AgentDesktopDriver implements DesktopDriver {
     if (!(await this.#o.releaseMouse(options.deadlineMs))) throw new CuError('DRIVER_FAILED')
     return 'released'
   }
+}
+
+/** 버튼 안의 글자처럼 이름 있는 요소에 든 것과 아이콘 글꼴은 뺀다 */
+function textsIn(node: Json): string[] {
+  const states = Array.isArray(node.states) ? node.states.map(str) : []
+  const role = str(node.role)
+  if (/secure|password/i.test([role, ...states].join(' '))) return []
+  if (str(node.ref_id) && str(node.name)) return []
+  const hidden = states.includes('offscreen') || states.includes('hidden')
+  const empty = isObject(node.bounds) && node.bounds.height === 0
+  const text = (str(node.name) || str(node.value)).replace(/[\p{Co}\s]+/gu, ' ').trim()
+  const own = !str(node.ref_id) && role === 'statictext' && !hidden && !empty && text ? [text] : []
+  const children = Array.isArray(node.children) ? node.children.filter(isObject) : []
+  return [...own, ...children.flatMap(textsIn)]
 }
 
 const locked = (from: number): ActionResult => ({
