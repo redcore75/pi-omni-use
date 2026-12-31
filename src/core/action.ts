@@ -158,7 +158,7 @@ export async function performAction(args: ActArgs, ctx: ActionContext): Promise<
 
 function checkArgs(args: ActArgs): void {
   const need = (ok: unknown, hint: string) => {
-    if (!ok) throw new CuError('INVALID_ARGS', `${args.action}에는 ${hint}이 필요합니다`)
+    if (!ok) throw new CuError('INVALID_ARGS', `${args.action} needs ${hint}`)
   }
   const start = Number(args.elementId !== undefined) + Number(args.box !== undefined)
   const end = Number(args.toElementId !== undefined) + Number(args.toBox !== undefined)
@@ -167,15 +167,15 @@ function checkArgs(args: ActArgs): void {
     case 'click':
     case 'double_click':
     case 'right_click':
-      return need(start === 1, 'elementId와 box 중 하나')
+      return need(start === 1, 'either elementId or box')
     case 'type':
-      return need(args.text && !args.box, 'text와 elementId(box 불가)')
+      return need(args.text && !args.box, 'elementId and text, not box')
     case 'key':
       return need(args.keys, 'keys')
     case 'scroll':
-      return need(args.direction && args.amount && !args.box, 'direction, amount')
+      return need(args.direction && args.amount && !args.box, 'elementId, direction and amount, not box')
     case 'drag':
-      return need(start === 1 && end === 1, '시작과 끝 위치')
+      return need(start === 1 && end === 1, 'elementId and toElementId')
     case 'focus_window':
       return need(args.windowId, 'windowId')
     case 'open_app':
@@ -203,7 +203,11 @@ const ids = (nodes: TreeNode[]) => nodes.map((n) => ({ role: n.role, name: n.nam
 function resolve(args: ActArgs, observation: Observation): { from?: Place; to?: Place } {
   const point = (box: Box | undefined): Place | undefined => {
     if (!box) return undefined
-    if (!observation.transform) throw new CuError('INVALID_ARGS', '이미지로 관측한 화면에서만 box를 쓸 수 있습니다')
+    if (!observation.transform)
+      throw new CuError(
+        'INVALID_ARGS',
+        'box needs a latest observation with an image. Call cu_observe with mode visual first',
+      )
     return { windowPoint: boxCenterToWindowPoint(box, observation.transform) }
   }
   const from = point(args.box)

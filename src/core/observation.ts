@@ -25,7 +25,7 @@ export interface Observation {
 
 const MAX_LABEL = 80
 /** 빈 변경분만 보내면 모델이 요소가 없는 화면으로 읽는다 */
-export const SAME_ELEMENTS = '요소는 이전 관측과 같습니다. 이전 요소 ID를 그대로 쓰세요.'
+export const SAME_ELEMENTS = 'Elements are the same as in the previous observation. Keep using their IDs.'
 const clip = (text: string) => (text.length > MAX_LABEL ? `${text.slice(0, MAX_LABEL - 1)}…` : text)
 
 /** 바뀔 수 있는 값, 좌표, 순번은 신원에 쓰지 않는다 */

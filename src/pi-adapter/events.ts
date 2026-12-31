@@ -12,7 +12,7 @@ export interface RunHooks {
 export function wireEvents(pi: ExtensionAPI, run: RunHooks): void {
   pi.on('tool_call', (event) => {
     if (run.isActive() && !event.toolName.startsWith('cu_')) {
-      return { block: true, reason: 'Computer Use 실행 중에는 cu_* 도구만 쓸 수 있습니다.' }
+      return { block: true, reason: 'Only cu_* tools can be used while Computer Use is running.' }
     }
   })
 

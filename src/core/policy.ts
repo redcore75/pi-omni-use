@@ -4,7 +4,7 @@ import type { TreeNode } from './ports.ts'
 export type Verdict = { kind: 'allow' } | { kind: 'deny' } | { kind: 'approve'; effect: string }
 
 /** 화면이나 문서 내용을 앱 밖으로 내보내거나 다른 앱에 닿지 않는 키만 허용한다 */
-const KEYS = new Set([
+export const KEYS = new Set([
   ...['enter', 'tab', 'shift+tab', 'escape', 'space', 'backspace', 'delete', 'home', 'end', 'pageup', 'pagedown'],
   ...['up', 'down', 'left', 'right', 'shift+up', 'shift+down', 'shift+left', 'shift+right'],
   ...['primary+a', 'primary+s', 'primary+z', 'primary+shift+z', 'primary+y', 'primary+f', 'primary+n', 'primary+o'],

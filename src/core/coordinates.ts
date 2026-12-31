@@ -16,10 +16,11 @@ export type Box = readonly number[]
 export function boxCenterToWindowPoint(box: Box, view: ImageTransform): Point {
   const [x1, y1, x2, y2] = box
   if (box.length !== 4 || x1 === undefined || y1 === undefined || x2 === undefined || y2 === undefined) {
-    throw new CuError('INVALID_ARGS', 'box는 [x1, y1, x2, y2]입니다')
+    throw new CuError('INVALID_ARGS', 'box is [x1, y1, x2, y2]')
   }
   // 순서를 추측해 고치면 엉뚱한 곳을 누를 수 있다
-  if (x1 > x2 || y1 > y2 || box.some((v) => v < 0 || v > 1000)) throw new CuError('INVALID_ARGS', 'box 순서나 범위')
+  if (x1 > x2 || y1 > y2 || box.some((v) => v < 0 || v > 1000))
+    throw new CuError('INVALID_ARGS', 'box needs x1 <= x2, y1 <= y2 and values from 0 to 1000')
 
   const { cropPx, window } = view
   const xPx = cropPx.x + ((x1 + x2) / 2000) * cropPx.width

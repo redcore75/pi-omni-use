@@ -5,7 +5,6 @@ import { parseArgs } from 'node:util'
 import { type Api, type AssistantMessage, type Model } from '@earendil-works/pi-ai'
 import { discoverAndLoadExtensions, ModelRuntime, VERSION } from '@earendil-works/pi-coding-agent'
 import { MIN_CONTEXT, modelProblem, remoteHost } from '../../../src/pi-adapter/model.ts'
-import type { Lang } from './texts.ts'
 import {
   type Ask,
   RequestError,
@@ -26,7 +25,6 @@ const HELP = `모델 시험(A-4). 합성 화면과 문장만 보내고, 실제 �
   --list             조건에 맞고 인증된 모델 목록
   --extension <폴더> 모델을 제공하는 Pi 확장. 설치된 다른 확장은 불러오지 않는다
   --only <항목>      tools, recovery, box, context 중 하나 이상(쉼표). 기본은 전부
-  --lang <언어>      ko, en 또는 ko,en. 기본은 ko,en. box는 첫 언어만 쓴다
   --repeat <횟수>    반복 횟수. 기본 1, 기준선은 3 이상
   --parallel <개수>  동시에 보낼 요청. 기본 1. 원격 모델에서만 늘린다
   --thinking <수준>  minimal, low, medium, high. 기본은 끔
@@ -49,7 +47,6 @@ function readArgs() {
       model: { type: 'string' },
       extension: { type: 'string' },
       only: { type: 'string', default: PARTS.join() },
-      lang: { type: 'string', default: 'ko,en' },
       repeat: { type: 'string', default: '1' },
       parallel: { type: 'string', default: '1' },
       thinking: { type: 'string' },
@@ -75,7 +72,6 @@ function readArgs() {
   return {
     ...values,
     only: list('only', values.only, PARTS),
-    lang: list<Lang>('lang', values.lang, ['ko', 'en']),
     repeat: count('repeat', values.repeat, 20),
     parallel: count('parallel', values.parallel, 8),
     thinking: values.thinking === undefined ? undefined : oneOf('thinking', values.thinking, THINKING),
@@ -96,14 +92,12 @@ function plan(args: Args, model: Model<Api>): Job[] {
   }
   for (let round = 0; round < args.repeat; round++) {
     for (const scenario of SCENARIOS.filter((s) => args.only.includes(s.part))) {
-      for (const lang of args.lang) {
-        jobs.push({ name: `${scenario.part} ${scenario.id} ${lang}`, run: (ask) => runEpisode(ask, scenario, lang) })
-      }
+      jobs.push({ name: `${scenario.part} ${scenario.id}`, run: (ask) => runEpisode(ask, scenario) })
     }
     if (args.only.includes('box')) {
       for (const screen of SCREENS) {
         for (const { id } of screen.targets) {
-          jobs.push({ name: `box ${screen.file} ${id}`, run: (ask) => runBox(ask, screen, id, args.lang[0] ?? 'ko') })
+          jobs.push({ name: `box ${screen.file} ${id}`, run: (ask) => runBox(ask, screen, id) })
         }
       }
     }
@@ -170,7 +164,7 @@ async function trial(runtime: ModelRuntime, args: Args, name: string): Promise<n
   const host = remoteHost(model)
   console.log(`모델: ${name} (${host ? `${host}로 전송` : '이 장비의 서버'})`)
   console.log(
-    `시험 ${jobs.length}개, 요청 약 ${episodes * 3 + boxes + contexts * 2}~${episodes * 6 + boxes + contexts * 2}회`,
+    `시험 ${jobs.length}개, 요청 약 ${episodes * 3 + boxes + contexts * 2}~${episodes * 6 + boxes * 4 + contexts * 2}회`,
   )
   if (args['dry-run']) return 0
 
@@ -227,7 +221,7 @@ async function trial(runtime: ModelRuntime, args: Args, name: string): Promise<n
     date: new Date().toISOString(),
     model: { provider: model.provider, id: model.id, contextWindow: model.contextWindow },
     environment: { pi: VERSION, node: process.version, os: process.platform },
-    options: { only: args.only, lang: args.lang, repeat: args.repeat, thinking: args.thinking ?? 'off' },
+    options: { only: args.only, repeat: args.repeat, thinking: args.thinking ?? 'off' },
     planned: jobs.length,
     completed: results.length,
     requestFailures: failed,

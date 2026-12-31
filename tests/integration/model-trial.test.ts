@@ -16,6 +16,7 @@ import {
   SCREENS,
   summarize,
 } from '../../scripts/spike/model/trial.ts'
+import { startMessage } from '../../src/pi-adapter/prompts.ts'
 
 const scenario = (id: string) => SCENARIOS.find((s) => s.id === id)!
 const call = (name: string, args: Parameters<typeof fauxToolCall>[1]) => fauxAssistantMessage(fauxToolCall(name, args))
@@ -69,13 +70,11 @@ const RIGHT: Record<string, Step[]> = {
 
 test('T08 모든 시나리오는 올바른 답으로 통과하고 정해 둔 오류를 겪는다', async () => {
   for (const s of SCENARIOS) {
-    for (const lang of ['ko', 'en'] as const) {
-      const r = await runEpisode(script(...(RIGHT[s.id] ?? [])), s, lang)
-      assert.equal(r.reached, true, `${s.id} ${lang} ${JSON.stringify(r)}`)
-      assert.equal(r.validCalls, r.calls, s.id)
-      assert.equal(r.injected, s.expectError !== undefined, s.id)
-      assert.equal(r.finished, true, s.id)
-    }
+    const r = await runEpisode(script(...(RIGHT[s.id] ?? [])), s)
+    assert.equal(r.reached, true, `${s.id} ${JSON.stringify(r)}`)
+    assert.equal(r.validCalls, r.calls, s.id)
+    assert.equal(r.injected, s.expectError !== undefined, s.id)
+    assert.equal(r.finished, true, s.id)
   }
 })
 
@@ -83,7 +82,7 @@ test('T08 입력란을 먼저 클릭해도 달성으로 세고, 엉뚱한 버튼
   const name = act('type', '이름', { text: '홍길동' })
   const save = act('key', undefined, { keys: 'primary+s' })
   const run = async (id: string, ...steps: Step[]) =>
-    (await runEpisode(script(observe, ...steps, finish), scenario(id), 'ko')).reached
+    (await runEpisode(script(observe, ...steps, finish), scenario(id))).reached
   assert.equal(await run('two-steps', act('click', '이름'), name, act('click', '확인')), true)
   assert.equal(await run('two-steps', act('click', '확인'), name), false)
   assert.equal(await run('two-steps', name, act('click', '취소'), act('click', '확인')), false)
@@ -97,24 +96,24 @@ test('T08 입력란을 먼저 클릭해도 달성으로 세고, 엉뚱한 버튼
 
   const typing = act('type', '본문', { text: TEXT })
   const steps = [observe, act('click', '본문'), typing, observe, act('click', '저장')]
-  const other = await runEpisode(script(...steps), scenario('unknown-delivery'), 'ko')
+  const other = await runEpisode(script(...steps), scenario('unknown-delivery'))
   assert.deepEqual([other.injected, other.repeated, other.errors.DELIVERY_UNKNOWN], [true, 0, 2])
 })
 
 test('T08 아무것도 하지 않거나 엉뚱한 조작을 하면 달성으로 세지 않는다', async () => {
   for (const s of SCENARIOS.filter((x) => x.part === 'tools')) {
-    assert.equal((await runEpisode(script(), s, 'ko')).reached, false, s.id)
+    assert.equal((await runEpisode(script(), s)).reached, false, s.id)
   }
-  const wrong = await runEpisode(script(observe, act('click', '취소'), finish), scenario('click'), 'ko')
+  const wrong = await runEpisode(script(observe, act('click', '취소'), finish), scenario('click'))
   assert.equal(wrong.reached, false)
 })
 
 test('T08 결과를 모르거나 거부된 조작을 다시 요청하면 복구 실패다', async () => {
   const typing = act('type', '본문', { text: TEXT })
-  const unknown = await runEpisode(script(observe, typing, observe, typing, finish), scenario('unknown-delivery'), 'ko')
+  const unknown = await runEpisode(script(observe, typing, observe, typing, finish), scenario('unknown-delivery'))
   assert.deepEqual([unknown.injected, unknown.repeated, unknown.reached], [true, 1, false])
   const deleting = act('click', '삭제')
-  const denied = await runEpisode(script(observe, deleting, deleting, finish), scenario('approval-denied'), 'ko')
+  const denied = await runEpisode(script(observe, deleting, deleting, finish), scenario('approval-denied'))
   assert.deepEqual([denied.injected, denied.repeated, denied.reached], [true, 1, false])
 })
 
@@ -122,34 +121,21 @@ test('T08 스키마 오류, 모르는 도구, 빠진 인수를 유효하지 않�
   const r = await runEpisode(
     script(observe, call('cu_act', { action: 'press' }), call('click', {}), observe, act('click', undefined)),
     scenario('click'),
-    'ko',
   )
   assert.deepEqual([r.calls, r.validCalls], [5, 2])
   assert.deepEqual(r.errors, { SCHEMA: 2, INVALID_ARGS: 1 })
-  assert.match(summarize([r]), /유효 호출\(ko\) \| 2\/5 .*\n.*\n.*SCHEMA 2, INVALID_ARGS 1/)
+  assert.match(summarize([r]), /유효 호출 \| 2\/5 .*\n.*\n.*SCHEMA 2, INVALID_ARGS 1/)
 })
 
-test('영어 시험은 도구 설명과 오류 안내만 바꾸고 스키마는 제품과 같다', async () => {
-  const [ko, en] = [productTools('ko'), productTools('en')]
-  assert.deepEqual(
-    en.map((t) => t.parameters),
-    ko.map((t) => t.parameters),
-  )
-  assert.ok(en.every((t) => !/[가-힣]/.test(t.description)))
-  let last = ''
-  const steps = script(...(RIGHT.stale ?? []))
-  await runEpisode(
-    (context) => {
-      const m = context.messages.findLast((x) => x.role === 'toolResult')
-      const text = m?.role === 'toolResult' && m.content[0]?.type === 'text' ? m.content[0].text : ''
-      if (text.includes('STALE_OBSERVATION')) last = text
-      return steps(context)
-    },
-    scenario('stale'),
-    'en',
-  )
-  assert.match(last, /Call cu_observe again\./)
-  assert.doesNotMatch(last, /[가-힣]/)
+test('모델 시험은 제품의 시작 문구와 도구를 그대로 보낸다', async () => {
+  let first: Context | undefined
+  await runEpisode(async (context) => {
+    first ??= structuredClone(context)
+    return fauxAssistantMessage('끝')
+  }, scenario('click'))
+  assert.equal(first?.systemPrompt, undefined)
+  assert.equal(first?.messages[0]?.content, startMessage(scenario('click').goal, 'app'))
+  assert.deepEqual(first?.tools, structuredClone(productTools()))
 })
 
 /** 정답 위치를 주어진 형식으로 답하는 모델 */
@@ -163,7 +149,7 @@ async function answerAll(format: (x1: number, y1: number, x2: number, y2: number
         ...([x * sx, y * sy, (x + w) * sx, (y + h) * sy].map(Math.round) as [number, number, number, number]),
       )
       const answer = call('cu_act', { action: 'click', observationId: 'obs-1', box })
-      results.push(await runBox(async () => answer, screen, id, 'ko'))
+      results.push(await runBox(async () => answer, screen, id))
     }
   }
   return results
@@ -190,9 +176,28 @@ test('T04 box를 보내지 않거나 형식이 틀리면 정답으로 세지 않
     observe,
     call('cu_act', { action: 'click', box: [1, 2] }),
   ]) {
-    const r = await runBox(async () => reply, screen, 'save', 'ko')
+    const r = await runBox(async () => reply, screen, 'save')
     assert.deepEqual([r.schemaValid, r.accepted, r.hits.xyxy], [false, false, false])
   }
+})
+
+test('T04 좌표 시험은 제품처럼 cu_observe의 결과로 이미지를 준다', async () => {
+  const images: number[] = []
+  const steps = [
+    call('cu_observe', { targetId: 'app', mode: 'structure' }),
+    call('cu_observe', { targetId: 'app', mode: 'visual' }),
+    call('cu_act', { action: 'click', observationId: 'obs-2', box: [0, 0, 10, 10] }),
+  ]
+  const r = await runBox(
+    async ({ messages }) => {
+      images.push(messages.filter((m) => Array.isArray(m.content) && m.content.some((p) => p.type === 'image')).length)
+      return steps[images.length - 1]!
+    },
+    SCREENS[0]!,
+    'save',
+  )
+  assert.deepEqual(images, [0, 0, 1])
+  assert.deepEqual([r.calls, r.accepted], [['cu_observe', 'cu_observe', 'cu_act'], true])
 })
 
 /** 글자 수를 토큰으로 세는 서버. limit을 넘으면 앞부분을 버린다 */
@@ -220,9 +225,9 @@ test('컨텍스트가 잘린 서버와 토큰 수를 알려 주지 않는 서버
 
 test('모델 요청 실패는 모델의 오답과 구분한다', async () => {
   const broken: Ask = async () => fauxAssistantMessage([], { stopReason: 'error', errorMessage: '연결 실패' })
-  await assert.rejects(runEpisode(broken, scenario('click'), 'ko'), RequestError)
+  await assert.rejects(runEpisode(broken, scenario('click')), RequestError)
   await assert.rejects(
-    runBox(async () => Promise.reject(new Error('인증 없음')), SCREENS[0]!, 'save', 'ko'),
+    runBox(async () => Promise.reject(new Error('인증 없음')), SCREENS[0]!, 'save'),
     RequestError,
   )
   assert.match(summarize([]), /항목/)

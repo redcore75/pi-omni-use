@@ -201,10 +201,10 @@ export class Controller {
       goal: run.goal,
       targetId: run.targetId,
       done: point?.doneSteps.slice(-10) ?? [],
-      next: point?.nextStep || 'cu_observe로 현재 화면을 확인하세요.',
+      next: point?.nextStep || 'Check the current screen with cu_observe.',
       ...(unknown.length ? { unknownActions: unknown } : {}),
       actionsLeft: run.maxActions - run.actionCount,
-      rule: '목표를 끝냈으면 cu_finish를 호출하세요.',
+      rule: 'Call cu_finish if the goal is done.',
     })
   }
 
@@ -237,7 +237,7 @@ export class Controller {
           actionId: outcome.actionId,
           delivery: outcome.delivery,
           ...(error ? { error, next: NEXT[error] } : {}),
-          ...(outcome.status === 'FAILED' && !error ? { note: '보냈지만 화면이 바뀌지 않았습니다.' } : {}),
+          ...(outcome.status === 'FAILED' && !error ? { note: 'Sent, but the screen did not change.' } : {}),
           ...(after ? { observation: this.#mustTracker().render(after) } : {}),
         },
       }
@@ -247,7 +247,8 @@ export class Controller {
   wait(args: WaitArgs, signal?: AbortSignal): Promise<Reply> {
     return this.#guard(async (run) => {
       const { clock } = this.#d
-      if (args.condition === 'element_visible' && !args.value) throw new CuError('INVALID_ARGS', 'value가 필요합니다')
+      if (args.condition === 'element_visible' && !args.value)
+        throw new CuError('INVALID_ARGS', 'element_visible needs value')
       const until = Math.min(clock.now() + args.timeoutMs, run.deadlineAt)
       const first = this.#mustTracker().latest
       let met = args.condition === 'duration'
@@ -297,11 +298,11 @@ export class Controller {
       }
       this.#move('WAIT_APPROVAL', 'finish')
       const done = await ask('작업이 끝났나요?', `목표: ${run.goal}\n모델의 설명: ${args.reason}`)
-      if (done === undefined) return { body: { ok: false, next: '사용자의 확인을 기다립니다. 멈추세요.' } }
+      if (done === undefined) return { body: { ok: false, next: 'Waiting for the user to confirm. Stop.' } }
       if (this.run?.state !== 'WAIT_APPROVAL') throw new CuError('SESSION_UNAVAILABLE')
       if (!done) {
         this.#move('RUNNING')
-        return { body: { ok: false, next: '사용자가 아직 끝나지 않았다고 했습니다. 남은 부분을 확인하세요.' } }
+        return { body: { ok: false, next: 'The user says it is not done. Check what is left.' } }
       }
       this.#move('COMPLETED', undefined, 'user')
       return { body: { ok: true, verifiedBy: 'user' } }

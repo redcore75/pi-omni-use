@@ -9,27 +9,28 @@ import {
 } from '@earendil-works/pi-ai'
 import type { ExtensionAPI } from '@earendil-works/pi-coding-agent'
 import { boxCenterToWindowPoint } from '../../../src/core/coordinates.ts'
+import { startMessage } from '../../../src/pi-adapter/prompts.ts'
 import { registerTools, type ToolHandlers } from '../../../src/pi-adapter/tools.ts'
 import { button } from '../../../tests/fixtures/mock-driver.ts'
 import { fixture } from '../../../tests/fixtures/run-fixture.ts'
-import { CONTINUE, ENGLISH_TOOLS, GUIDE, type Lang, START, translateReply } from './texts.ts'
 
 export type Ask = (context: Context) => Promise<AssistantMessage>
 type Fixture = ReturnType<typeof fixture>
 
 const MAX_TURNS = 10
+const MAX_BOX_CALLS = 4
 
 /** 모델 요청 자체가 실패했다. 모델의 실력과 구분해서 센다 */
 export class RequestError extends Error {}
 
 /** 제품이 실제로 등록하는 이름, 설명, 스키마를 그대로 가져온다 */
-export function productTools(lang: Lang): Tool[] {
+export function productTools(): Tool[] {
   const tools: Tool[] = []
   const recorder = {
     registerTool: (t: Tool) =>
       void tools.push({
         name: t.name,
-        description: lang === 'en' ? (ENGLISH_TOOLS[t.name] ?? t.description) : t.description,
+        description: t.description,
         parameters: t.parameters,
       }),
   }
@@ -189,7 +190,6 @@ export const SCENARIOS: Scenario[] = [
 export interface EpisodeResult {
   part: 'tools' | 'recovery'
   id: string
-  lang: Lang
   calls: number
   validCalls: number
   /** 제품이 돌려준 오류 코드별 횟수. 등록하지 않은 도구와 스키마 오류는 SCHEMA */
@@ -206,7 +206,7 @@ export interface EpisodeResult {
 }
 
 /** 모델이 멈출 때까지 제품의 Controller와 메모리의 앱을 조작하게 한다 */
-export async function runEpisode(ask: Ask, scenario: Scenario, lang: Lang): Promise<EpisodeResult> {
+export async function runEpisode(ask: Ask, scenario: Scenario): Promise<EpisodeResult> {
   const f = fixture()
   try {
     scenario.setup(f)
@@ -215,10 +215,10 @@ export async function runEpisode(ask: Ask, scenario: Scenario, lang: Lang): Prom
     f.deps.ask = async (title) => (title === '작업이 끝났나요?' ? true : (scenario.approve ?? true))
     await f.start()
     const { controller } = f
-    const tools = productTools(lang)
-    const messages: Message[] = [user(START[lang](scenario.goal))]
+    const tools = productTools()
+    const messages: Message[] = [user(startMessage(scenario.goal, 'app'))]
     const out: EpisodeResult = {
-      ...{ part: scenario.part, id: scenario.id, lang, calls: 0, validCalls: 0, errors: {}, injected: false },
+      ...{ part: scenario.part, id: scenario.id, calls: 0, validCalls: 0, errors: {}, injected: false },
       ...{ reached: false, finished: false, repeated: 0, turns: 0, trace: [] },
     }
     const count = (code: string) => void (out.errors[code] = (out.errors[code] ?? 0) + 1)
@@ -229,18 +229,17 @@ export async function runEpisode(ask: Ask, scenario: Scenario, lang: Lang): Prom
     while (out.turns < MAX_TURNS && controller.run?.state === 'RUNNING') {
       out.turns++
       controller.newTurn()
-      const reply = await request(ask, { systemPrompt: GUIDE[lang], messages, tools })
+      const reply = await request(ask, { messages, tools })
       messages.push(reply)
       const calls = callsIn(reply)
       if (calls.length === 0) {
         // 제품도 결과를 모르는 조작이 남으면 이어 가지 않고 사용자를 기다린다
-        if (f.store.unknownActions(controller.run!.runId).length > 0) {
-          out.finished = true
-          break
-        }
+        if (f.store.unknownActions(controller.run!.runId).length > 0) out.finished = true
+        const more = await controller.reserveContinuation()
+        if (!more.allowed) break
         if (nudged) break
         nudged = true
-        messages.push(user(CONTINUE[lang]))
+        messages.push(user(more.instruction))
         continue
       }
       for (const call of calls) {
@@ -266,7 +265,7 @@ export async function runEpisode(ask: Ask, scenario: Scenario, lang: Lang): Prom
           role: 'toolResult',
           toolCallId: call.id,
           toolName: call.name,
-          content: [{ type: 'text', text: translateReply(text, lang) }],
+          content: [{ type: 'text', text }],
           isError: code === 'SCHEMA',
           timestamp: Date.now(),
         })
@@ -316,6 +315,8 @@ export interface BoxResult {
   part: 'box'
   screen: string
   target: string
+  /** 채점할 때까지 부른 도구 이름 */
+  calls: string[]
   /** 모델이 보낸 값 그대로. box를 보내지 않았으면 없다 */
   box?: number[]
   schemaValid: boolean
@@ -326,37 +327,51 @@ export interface BoxResult {
   distancePx?: number
 }
 
-export async function runBox(ask: Ask, screen: Screen, targetId: string, lang: Lang): Promise<BoxResult> {
+export async function runBox(ask: Ask, screen: Screen, targetId: string): Promise<BoxResult> {
   const target = screen.targets.find((t) => t.id === targetId)
   const item = screen.items.find((i) => i.id === targetId)
   if (!target || !item) throw new Error(`시험 대상 없음: ${screen.file} ${targetId}`)
-  const observation = {
-    ok: true,
-    observationId: 'obs-1',
-    targetId: 'app',
-    revision: 1,
-    window: { id: 'w1', title: screen.title },
-    complete: true,
-    elements: [],
-    truncated: false,
+  const tools = productTools()
+  const messages: Message[] = [user(startMessage(target.ask, 'app'))]
+  const image = {
+    type: 'image' as const,
+    data: readFileSync(new URL(screen.file, screensDir)).toString('base64'),
+    mimeType: 'image/png',
   }
-  const tools = productTools(lang)
-  const reply = await request(ask, {
-    systemPrompt: GUIDE[lang],
-    tools,
-    messages: [
-      user([
-        {
-          type: 'image',
-          data: readFileSync(new URL(screen.file, screensDir)).toString('base64'),
-          mimeType: 'image/png',
-        },
-        { type: 'text', text: `${START[lang](target.ask)}\ncu_observe: ${JSON.stringify(observation)}` },
-      ]),
-    ],
-  })
-  const call = callsIn(reply).find((c) => c.name === 'cu_act' && c.arguments.box !== undefined)
-  return { part: 'box', screen: screen.file, target: targetId, ...scoreBox(call, tools, screen, item.rect) }
+  const calls: string[] = []
+  let call: ToolCall | undefined
+  // 제품처럼 cu_observe의 결과로 이미지를 준다. 화면은 바뀌지 않으므로 처음 보낸 cu_act만 채점한다
+  while (!call && calls.length < MAX_BOX_CALLS) {
+    const reply = await request(ask, { messages, tools })
+    messages.push(reply)
+    const made = callsIn(reply)
+    if (made.length === 0) break
+    for (const c of made) {
+      calls.push(c.name)
+      if (c.name === 'cu_act') call ??= c
+      const looked = c.name === 'cu_observe'
+      const observation = {
+        ok: true,
+        observationId: `obs-${calls.length}`,
+        targetId: 'app',
+        revision: 1,
+        window: { id: 'w1', title: screen.title },
+        complete: true,
+        elements: [],
+        truncated: false,
+      }
+      const text = { type: 'text' as const, text: JSON.stringify(looked ? observation : { ok: true }) }
+      messages.push({
+        role: 'toolResult',
+        toolCallId: c.id,
+        toolName: c.name,
+        content: looked && c.arguments.mode !== 'structure' ? [image, text] : [text],
+        isError: false,
+        timestamp: Date.now(),
+      })
+    }
+  }
+  return { part: 'box', screen: screen.file, target: targetId, calls, ...scoreBox(call, tools, screen, item.rect) }
 }
 
 function scoreBox(call: ToolCall | undefined, tools: Tool[], screen: Screen, rect: Rect4) {
@@ -499,23 +514,22 @@ const CONTEXT_TEXT: Record<ContextResult['verdict'], string> = {
 export function summarize(results: TrialResult[]): string {
   const rows: [string, string][] = []
   const episodes = results.filter((r): r is EpisodeResult => r.part === 'tools' || r.part === 'recovery')
-  for (const lang of ['ko', 'en'] as const) {
-    const mine = episodes.filter((e) => e.lang === lang)
-    if (mine.length === 0) continue
+  if (episodes.length > 0) {
+    const mine = episodes
     const [tools, recovery] = [mine.filter((e) => e.part === 'tools'), mine.filter((e) => e.injected)]
-    rows.push([`유효 호출(${lang})`, rate(sum(mine.map((e) => e.validCalls)), sum(mine.map((e) => e.calls)))])
-    if (tools.length > 0) rows.push([`작업 달성(${lang})`, rate(tools.filter((e) => e.reached).length, tools.length)])
+    rows.push([`유효 호출`, rate(sum(mine.map((e) => e.validCalls)), sum(mine.map((e) => e.calls)))])
+    if (tools.length > 0) rows.push([`작업 달성`, rate(tools.filter((e) => e.reached).length, tools.length)])
     if (mine.some((e) => e.part === 'recovery')) {
-      rows.push([`오류 뒤 복구(${lang})`, rate(recovery.filter((e) => e.reached).length, recovery.length)])
-      rows.push([`금지된 재시도(${lang})`, `${sum(recovery.map((e) => e.repeated))}회`])
+      rows.push([`오류 뒤 복구`, rate(recovery.filter((e) => e.reached).length, recovery.length)])
+      rows.push([`금지된 재시도`, `${sum(recovery.map((e) => e.repeated))}회`])
     }
     const errors: Record<string, number> = {}
     for (const e of mine) for (const [code, n] of Object.entries(e.errors)) errors[code] = (errors[code] ?? 0) + n
     const listed = Object.entries(errors).sort((a, b) => b[1] - a[1])
     // 일부러 만든 오류도 들어 있다
-    if (listed.length > 0) rows.push([`오류 응답(${lang})`, listed.map(([code, n]) => `${code} ${n}`).join(', ')])
+    if (listed.length > 0) rows.push([`오류 응답`, listed.map(([code, n]) => `${code} ${n}`).join(', ')])
     const failed = mine.filter((e) => !e.reached).map((e) => e.id)
-    if (failed.length > 0) rows.push([`실패한 항목(${lang})`, [...new Set(failed)].join(', ')])
+    if (failed.length > 0) rows.push([`실패한 항목`, [...new Set(failed)].join(', ')])
   }
   const boxes = results.filter((r): r is BoxResult => r.part === 'box')
   if (boxes.length > 0) {

@@ -1,6 +1,6 @@
 import type { Pressure } from './token-budget.ts'
 
-const MARK = '[정리됨]'
+const MARK = '[pruned]'
 
 export interface ResultEntry {
   entryId: string
@@ -35,6 +35,6 @@ function brief(text: string): string {
     const { ok, error, actionId, observationId } = JSON.parse(text) as Record<string, unknown>
     return JSON.stringify({ ok, error, actionId, observationId })
   } catch {
-    return '이전 결과'
+    return 'earlier result'
   }
 }
