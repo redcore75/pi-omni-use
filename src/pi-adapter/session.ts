@@ -58,6 +58,7 @@ export class Session {
   onBack: ((ctx: ExtensionContext, run: Run) => Promise<void>) | undefined
   /** 이번에 멈춘 뒤 이미 물었는지 */
   #offered = false
+  #resuming = false
 
   constructor(pi: ExtensionAPI, overrides: Overrides) {
     this.#pi = pi
@@ -306,12 +307,27 @@ export class Session {
     this.#timer ??= setInterval(() => void this.#beat(), this.#overrides.heartbeatMs ?? HEARTBEAT_MS).unref()
   }
 
+  /** 재개는 한 번에 하나만 한다. /cu-resume과 잠금 해제 뒤의 질문이 겹치면 두 번 이어 갈 수 있다 */
+  async resumeOnce(work: () => Promise<void>): Promise<void> {
+    if (this.#resuming) throw new Error('이어서 할지 이미 묻고 있습니다.')
+    this.#resuming = true
+    try {
+      await work()
+      // 사용자가 답했으면 거부했더라도 다시 묻지 않는다
+      this.#offered = this.controller?.run?.state !== 'RUNNING'
+    } finally {
+      this.#resuming = false
+    }
+  }
+
   async #beat(): Promise<void> {
     const { controller } = this
     await controller?.heartbeat()
     const ctx = this.#ctx
-    if (this.#offered || this.config?.run.onUnlock !== 'ask' || !ctx?.hasUI || !ctx.isIdle()) return
-    if (!(await controller?.canOfferResume()) || this.#offered || this.controller !== controller) return
+    const busy = () => this.#offered || this.#resuming || !ctx?.isIdle() || this.controller !== controller
+    if (this.config?.run.onUnlock !== 'ask' || !ctx?.hasUI || busy()) return
+    // 확인하는 동안 사용자가 /cu-resume을 실행했을 수 있다
+    if (!(await controller?.canOfferResume()) || busy()) return
     const run = controller?.run
     if (!run) return
     this.#offered = true

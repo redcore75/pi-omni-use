@@ -38,7 +38,7 @@ async function setup(
   responses: FauxResponseStep[],
   more: {
     appDir?: string
-    confirm?: (title: string) => boolean
+    confirm?: (title: string) => boolean | Promise<boolean>
     tokensPerSecond?: number
     settings?: object
     keepAwake?: KeepAwake
@@ -512,6 +512,23 @@ test('T31 거부하면 다시 묻지 않고 멈춰 있는다. manual이면 묻�
       [0, 'PAUSED'],
     ],
   )
+})
+
+test('T31 /cu-resume의 질문이 열려 있으면 재개 질문을 겹쳐 띄우지 않고, 거부한 뒤에도 묻지 않는다', async (t) => {
+  let answer = (_: boolean) => {}
+  const open = new Promise<boolean>((resolve) => (answer = resolve))
+  const f = await lockedRun(t, {
+    confirm: (title) => (title === '이어서 진행할까요?' ? open : !title.includes('마우스')),
+  })
+  const command = f.session.prompt(`/cu-resume ${f.cu.controller?.run?.runId}`)
+  await until(() => f.asked.includes('이어서 진행할까요?'))
+  f.driver.session = { sessionReady: true }
+  await new Promise((resolve) => setTimeout(resolve, 200))
+  assert.ok(!f.asked.includes(BACK), '질문이 겹침')
+  answer(false)
+  await command
+  await new Promise((resolve) => setTimeout(resolve, 200))
+  assert.deepEqual([f.asked.includes(BACK), f.cu.controller?.run?.state], [false, 'PAUSED'])
 })
 
 const visual = () => fauxAssistantMessage(fauxToolCall('cu_observe', { targetId: 'app', mode: 'visual' }))

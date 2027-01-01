@@ -159,13 +159,13 @@ export function registerCommands(pi: ExtensionAPI, session: Session): void {
     if (!runId) throw new Error('사용법: /cu-resume <runId>. /cu-status에서 확인할 수 있습니다.')
     if (!ctx.hasUI) throw new Error('사용자 확인이 필요합니다. 대화 창이 있는 모드에서 실행하세요.')
     await ctx.waitForIdle()
-    await resumeRun(pi, session, ctx, runId, '이어서 진행할까요?')
+    await session.resumeOnce(() => resumeRun(pi, session, ctx, runId, '이어서 진행할까요?'))
   })
 
   command('cu-report', '실행 결과를 보고서로 만들고 내보내기', (runId, ctx) => report(session, ctx, runId))
 
   session.onBack = (ctx, run) =>
-    resumeRun(pi, session, ctx, run.runId, backTitle(run.stateReason)).catch((error) =>
-      ctx.ui.notify(asError(error).message, 'error'),
-    )
+    session
+      .resumeOnce(() => resumeRun(pi, session, ctx, run.runId, backTitle(run.stateReason)))
+      .catch((error) => ctx.ui.notify(asError(error).message, 'error'))
 }
