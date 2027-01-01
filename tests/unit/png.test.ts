@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { decodePng, encodePng, padBorder, type Pixels, trimShadow } from '../../src/adapters/png.ts'
+import { cropPng, decodePng, encodePng, padBorder, type Pixels, trimShadow } from '../../src/adapters/png.ts'
 
 /** 그림자 여백이 있는 창 캡처. 창 안의 값은 자리마다 다르다 */
 function shot(w: number, h: number, [left, top, right, bottom]: number[], inside = 255): Pixels {
@@ -82,4 +82,13 @@ test('T04 Windows에서 테두리가 없으면 그대로 쓰고, 테두리로 �
   ] as const) {
     assert.equal(padBorder(image(w, h), window), undefined, `${w}x${h}`)
   }
+})
+
+test('일부만 남기고, 이미지 밖은 자르지 않는다', () => {
+  const data = Buffer.from(Array.from({ length: 4 * 3 * 3 }, (_, i) => i))
+  const source = encodePng({ width: 4, height: 3, channels: 3, data })
+  const part = decodePng(cropPng(source, { x: 1, y: 1, width: 2, height: 2 }))
+  assert.deepEqual([part.width, part.height], [2, 2])
+  assert.deepEqual([...part.data], [15, 16, 17, 18, 19, 20, 27, 28, 29, 30, 31, 32])
+  assert.throws(() => cropPng(source, { x: 3, y: 0, width: 2, height: 1 }))
 })

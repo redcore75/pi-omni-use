@@ -6,6 +6,7 @@ import { setTimeout as sleep } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 import type { PowerGuard } from '../core/ports.ts'
 import { hasEnded } from './helper-process.ts'
+import { keepAwakeX11, suspendScreenSaver } from './x11/session.ts'
 
 export type KeepAwake = PowerGuard['keepAwake']
 
@@ -13,7 +14,12 @@ const START_MS = 10_000
 const STOP_MS = 2_000
 
 /** 보조 프로세스가 떠 있는 동안만 막는다. 스크립트와 인수는 고정이다(DEC-215) */
-export function keepAwakeWith(command: string, args: string[], startMs = START_MS): KeepAwake {
+export function keepAwakeWith(
+  command: string,
+  args: string[],
+  startMs = START_MS,
+  refused = 'Windows가 요청을 받지 않았습니다.',
+): KeepAwake {
   return async () => {
     const child = spawn(command, args, { shell: false, windowsHide: true, stdio: ['pipe', 'pipe', 'ignore'] })
     child.stdin.on('error', () => {})
@@ -26,7 +32,7 @@ export function keepAwakeWith(command: string, args: string[], startMs = START_M
     ])
     if (answer !== 'ready') {
       child.kill()
-      const reason = answer === 'timeout' ? '보조 프로그램이 답하지 않았습니다.' : 'Windows가 요청을 받지 않았습니다.'
+      const reason = answer === 'timeout' ? '보조 프로그램이 답하지 않았습니다.' : refused
       return { held: false, reason }
     }
     // 이 프로세스 때문에 Pi가 끝나지 못하면 안 된다. Pi가 끝나면 함께 끝나고 절전 방지도 풀린다
@@ -87,11 +93,23 @@ export function caffeinateWith(
   }
 }
 
-/** 지원하지 않는 OS에서는 undefined. X11은 아직 만들지 않았다 */
+/** 막은 뒤에만 안의 명령이 실행된다. 표준 입력이 닫히면 끝나므로 Pi가 어떻게 끝나든 함께 풀린다 */
+const INHIBIT = [
+  ...['--what=idle:sleep', '--who=pi-omni-use', '--why=Computer Use', '--mode=block'],
+  ...['/bin/sh', '-c', 'echo ready; exec cat >/dev/null'],
+]
+
+/** 지원하지 않는 OS에서는 undefined */
 export function osKeepAwake(platform: NodeJS.Platform, env: NodeJS.ProcessEnv): KeepAwake | undefined {
   if (platform === 'darwin') {
     // -d 화면 꺼짐, -i 절전. -w는 Pi가 어떻게 끝나든 함께 끝나게 한다
     return caffeinateWith('/usr/bin/caffeinate', ['-d', '-i', '-w', String(process.pid)], readAssertions)
+  }
+  if (platform === 'linux') {
+    const refused = 'systemd가 절전 방지를 받지 않았습니다.'
+    return keepAwakeX11(keepAwakeWith('/usr/bin/systemd-inhibit', INHIBIT, START_MS, refused), () =>
+      suspendScreenSaver(env),
+    )
   }
   if (platform !== 'win32') return undefined
   return keepAwakeWith(join(env.SystemRoot ?? 'C:\\Windows', 'System32\\WindowsPowerShell\\v1.0\\powershell.exe'), [

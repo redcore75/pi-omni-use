@@ -43,6 +43,8 @@ const DELIVERY: Record<string, Delivery> = {
 }
 
 const DRAG_MARGIN_MS = 1500
+/** 잠금을 묻느라 조작에 쓸 시간을 없애지 않는다 */
+const LOCK_MS = 2_000
 
 const CODES: Record<string, ErrorCode> = {
   STALE_REF: 'STALE_OBSERVATION',
@@ -91,8 +93,10 @@ export interface DriverOptions {
   pidsOfClass?(wmClass: string, deadlineMs: number): Promise<Set<number>>
   /** 다른 창이 이 지점을 덮고 있는지. macOS에만 있다 */
   covered?(windowId: string, at: Point, deadlineMs: number): Promise<boolean>
-  /** Windows의 화면 잠금. 드라이버는 알려 주지 않고 잠긴 동안에도 클릭을 보낸다(드라이버 매핑 G11) */
+  /** Windows와 Linux의 화면 잠금. 드라이버는 알려 주지 않는다. Windows에서는 잠긴 동안에도 클릭을 보낸다(드라이버 매핑 G11) */
   screenLock?: ReadScreenLock
+  /** 마우스의 현재 위치 */
+  pointer?(deadlineMs: number): Promise<Point>
 }
 
 export class AgentDesktopDriver implements DesktopDriver {
@@ -153,8 +157,17 @@ export class AgentDesktopDriver implements DesktopDriver {
 
   /** 확인하지 못하면 잠긴 것과 같이 다룬다. 이전에 읽은 값은 쓰지 않는다 */
   async #lock(deadlineMs: number): Promise<'locked' | 'unlocked' | 'unknown'> {
-    if (this.#o.platform !== 'win32') return 'unlocked'
-    return (await this.#o.screenLock?.(deadlineMs)) ?? 'unknown'
+    if (this.#o.platform === 'win32') return (await this.#o.screenLock?.(deadlineMs)) ?? 'unknown'
+    // Linux는 잠금을 알려 주지 않는 데스크톱이 있어 잠겼다고 답할 때만 막는다
+    return (await this.#o.screenLock?.(deadlineMs)) === 'locked' ? 'locked' : 'unlocked'
+  }
+
+  /** macOS는 조회할 때마다 묻지 않고 보내기 직전에만 드라이버에 묻는다 */
+  async #lockedNow(deadlineMs: number): Promise<boolean> {
+    if (this.#o.platform !== 'darwin') return (await this.#lock(deadlineMs)) !== 'unlocked'
+    const result = await this.call(['status'], { deadlineMs: Math.min(deadlineMs, LOCK_MS) })
+    const data = result.kind === 'answer' && isObject(result.data) ? result.data : {}
+    return isObject(data.session) && data.session.state === 'screen_locked'
   }
 
   async #query(args: string[], options: { deadlineMs: number; signal?: AbortSignal }): Promise<unknown> {
@@ -172,7 +185,7 @@ export class AgentDesktopDriver implements DesktopDriver {
     stdin?: string,
   ): Promise<ActionResult> {
     const from = performance.now()
-    if ((await this.#lock(options.deadlineMs)) !== 'unlocked') return locked(from)
+    if (await this.#lockedNow(options.deadlineMs)) return locked(from)
     const deadlineMs = Math.max(0, options.deadlineMs - Math.round(performance.now() - from))
     const command = typeof args === 'function' ? args(deadlineMs) : args
     const result = await this.call([...(options.physicalInput ? ['--headed'] : []), ...command], {
@@ -201,7 +214,7 @@ export class AgentDesktopDriver implements DesktopDriver {
         focus_window: 'physical',
       },
       canReleaseHeldInput: this.#o.releaseMouse !== undefined,
-      canDetectUserInput: false,
+      canDetectUserInput: this.#o.pointer !== undefined,
     } as const
     // 드라이버는 Wayland도 지원한다고 답하지만 이 제품은 지원하지 않는다(DEC-002)
     const { platform, env } = this.#o
@@ -444,6 +457,11 @@ export class AgentDesktopDriver implements DesktopDriver {
       const budget = Math.max(500, Math.floor((leftMs - DRAG_MARGIN_MS) / 500) * 500)
       return ['drag', '--from', from, '--to', to, '--timeout-ms', String(budget)]
     }, options)
+  }
+
+  async pointer(options: { deadlineMs: number }): Promise<Point> {
+    if (!this.#o.pointer) throw new CuError('NOT_SUPPORTED')
+    return this.#o.pointer(options.deadlineMs)
   }
 
   async releaseAll(options: { deadlineMs: number }): Promise<'released' | 'unsupported'> {

@@ -1,14 +1,15 @@
 import { type ExtensionAPI, type ExtensionCommandContext, VERSION } from '@earendil-works/pi-coding-agent'
 import { DRIVER_VERSION } from '../adapters/drivers/agent-desktop.ts'
 import { type AppCheck, checkApp, diagnose, formatChecks } from '../cli/doctor.ts'
-import { isEnded } from '../core/run.ts'
 import { DEFAULTS, type TargetConfig } from '../schemas/config.ts'
 import { freeBytes, makePrivate } from '../store/paths.ts'
 import { unsupportedPiReason } from './compat.ts'
 import { modelProblem, remoteHost } from './model.ts'
-import { heldNotice, pauseNotice } from './notices.ts'
+import { backTitle, pauseNotice } from './notices.ts'
+import { startMessage } from './prompts.ts'
+import { report } from './report.ts'
+import { resumeRun } from './resume.ts'
 import type { Session } from './session.ts'
-import { resumeMessage, startMessage } from './prompts.ts'
 
 const asError = (error: unknown) => (error instanceof Error ? error : new Error(String(error)))
 
@@ -91,6 +92,7 @@ export function registerCommands(pi: ExtensionAPI, session: Session): void {
     if (!goal) throw new Error('사용법: /cu-start <목표>')
     if (session.isActive()) throw new Error('이미 진행 중인 실행이 있습니다. /cu-stop으로 끝낸 뒤 시작하세요.')
     if (!ctx.hasUI) throw new Error('시작 전에 사용자 확인이 필요합니다. 대화 창이 있는 모드에서 실행하세요.')
+    if (session.hasState()) session.cleanUp(ctx)
     const { controller, config, dataRoot, configHash } = session.prepare(ctx)
     const ids = config.targets.map((t) => t.id)
     if (ids.length === 0) throw new Error('/cu-target으로 조작할 앱을 먼저 등록하세요.')
@@ -157,28 +159,13 @@ export function registerCommands(pi: ExtensionAPI, session: Session): void {
     if (!runId) throw new Error('사용법: /cu-resume <runId>. /cu-status에서 확인할 수 있습니다.')
     if (!ctx.hasUI) throw new Error('사용자 확인이 필요합니다. 대화 창이 있는 모드에서 실행하세요.')
     await ctx.waitForIdle()
-    const run = session.store().getRun(runId)
-    if (!run || isEnded(run.state)) throw new Error('이어서 할 수 있는 실행이 아닙니다.')
-    const { controller, config, configHash } = session.prepare(ctx)
-    session.store().recover(Date.now())
-    const held = session.store().getRun(runId)
-    if (held && held.state !== 'PAUSED') throw new Error(heldNotice(held))
-    const resolved = new Map<string, boolean>()
-    for (const action of session.store().unknownActions(runId)) {
-      const text = `조작: ${action.kind}\n대상: ${JSON.stringify(action.target)}\n화면에서 직접 확인해 주세요.`
-      const yes = '실행됐음'
-      const answer = await ctx.ui.select(`결과를 모르는 조작이 있습니다.\n${text}`, [yes, '실행되지 않았음'])
-      if (!answer) return
-      resolved.set(action.actionId, answer === yes)
-    }
-    if (!(await ctx.ui.confirm('이어서 진행할까요?', `목표: ${run.goal}`))) return
-    if (!(await session.holdAwake(ctx, config, runId))) return
-    try {
-      await controller.resume(runId, configHash, resolved)
-    } catch (error) {
-      await session.releaseAwake()
-      throw error
-    }
-    pi.sendUserMessage(resumeMessage(controller.summary()))
+    await resumeRun(pi, session, ctx, runId, '이어서 진행할까요?')
   })
+
+  command('cu-report', '실행 결과를 보고서로 만들고 내보내기', (runId, ctx) => report(session, ctx, runId))
+
+  session.onBack = (ctx, run) =>
+    resumeRun(pi, session, ctx, run.runId, backTitle(run.stateReason)).catch((error) =>
+      ctx.ui.notify(asError(error).message, 'error'),
+    )
 }

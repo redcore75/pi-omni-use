@@ -4,7 +4,8 @@ import { createInterface } from 'node:readline'
 
 const [log, ...answers] = process.argv.slice(2)
 appendFileSync(log, 'start\n')
-createInterface({ input: process.stdin }).on('line', (id) => {
+createInterface({ input: process.stdin }).on('line', (line) => {
+  const id = line.split(' ')[0]
   const answer = answers.shift() ?? 'unlocked'
   if (answer === 'exit') process.exit(1)
   if (answer !== 'silent') process.stdout.write(`${answer === 'stale' ? '999 unlocked' : `${id} ${answer}`}\n`)

@@ -20,5 +20,26 @@ export function pauseNotice(reason: string | null, platform: NodeJS.Platform): s
   if (reason === 'ACCESS_DENIED') return `앱을 읽거나 조작할 권한이 없습니다. ${accessHelp(platform)}`
   if (reason === 'SESSION_UNAVAILABLE') return '화면을 쓸 수 없습니다. 화면이 잠겼으면 풀고 /cu-doctor로 확인하세요.'
   if (reason === 'DRIVER_FAILED') return '드라이버가 답하지 않았습니다. /cu-doctor로 확인하세요.'
+  if (reason === 'STORAGE_UNAVAILABLE')
+    return '증거를 저장할 수 없습니다. 저장 위치가 연결됐는지, 디스크 여유가 충분한지 확인하세요.'
+  if (reason === 'USER_TAKEOVER') return '조작하는 동안 마우스가 움직여 제어권을 넘겼습니다.'
+  if (reason === 'model_error') return '모델 서버가 답하지 않습니다. 서버가 켜져 있는지 확인하세요.'
+  if (reason === 'locked') return '화면이 잠겼습니다.'
+  if (reason === 'slept') return 'PC가 절전에서 돌아왔습니다.'
   return undefined
+}
+
+/** 잠금이나 절전이 끝났을 때의 질문 */
+export const backTitle = (reason: string | null): string =>
+  `${reason === 'locked' ? '화면 잠금이 풀렸습니다.' : '절전에서 돌아왔습니다.'} 이어서 진행할까요?`
+
+/** 정리하지 못한 것이 있을 때만 */
+export function cleanupNotice({ kept, full }: { kept: string[]; full: boolean }): string | undefined {
+  const lines = [
+    ...(kept.length
+      ? [`보존 기간이 지났지만 끝나지 않았거나 결과를 모르는 조작이 있어 지우지 않은 실행: ${kept.join(', ')}`]
+      : []),
+    ...(full ? ['증거가 전체 용량 한도를 넘었습니다. 멈춘 실행은 /cu-resume 뒤 /cu-stop으로 끝내면 정리됩니다.'] : []),
+  ]
+  return lines.join('\n') || undefined
 }

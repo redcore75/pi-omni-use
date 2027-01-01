@@ -8,6 +8,10 @@ export interface RunHooks {
   restrictsTools(): boolean
   reserveContinuation(): Promise<Continuation>
   recordSettled(aborted: boolean): Promise<void>
+  /** 모델 요청이 오류로 끝났다. 더 요청하면 안 되면 false */
+  modelFailed(): boolean
+  modelRetried(): void
+  modelAnswered(): void
 }
 
 export function wireEvents(pi: ExtensionAPI, run: RunHooks): void {
@@ -31,6 +35,18 @@ export function wireEvents(pi: ExtensionAPI, run: RunHooks): void {
       ],
       continue: true,
     }
+  })
+
+  // 다시 요청하는 것은 Pi의 자동 재시도에 맡긴다. 여기서도 요청하면 한 장애에 요청이 몇 배로 늘어난다
+  pi.on('agent_end', (event, ctx) => {
+    const last = event.messages.findLast((message) => message.role === 'assistant')
+    if (last?.stopReason === 'error' && !run.modelFailed()) ctx.abort()
+  })
+  pi.on('agent_start', () => run.modelRetried())
+  pi.on('message_end', (event) => {
+    const { message } = event
+    if (message.role === 'assistant' && message.stopReason !== 'error' && message.stopReason !== 'aborted')
+      run.modelAnswered()
   })
 
   pi.on('agent_settled', (event) => run.recordSettled(event.aborted))

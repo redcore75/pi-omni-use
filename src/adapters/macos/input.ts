@@ -1,4 +1,5 @@
 import { execFile } from 'node:child_process'
+import type { Point } from '../../core/ports.ts'
 import { OSASCRIPT } from './osascript.ts'
 
 /**
@@ -22,5 +23,22 @@ export function releaseMouse(deadlineMs: number): Promise<boolean> {
   return new Promise((resolve) => {
     const args = ['-l', 'JavaScript', '-e', SCRIPT]
     execFile(OSASCRIPT, args, { timeout: deadlineMs }, (error, stdout) => resolve(!error && stdout.trim() === 'free'))
+  })
+}
+
+/** 위치만 읽는다. 읽는 데는 손쉬운 사용 권한이 필요 없다 */
+const POINTER = `
+ObjC.import('CoreGraphics')
+const { x, y } = $.CGEventGetLocation($.CGEventCreate($()))
+x + ' ' + y
+`
+
+export function pointerMac(deadlineMs: number): Promise<Point> {
+  return new Promise((resolve, reject) => {
+    execFile(OSASCRIPT, ['-l', 'JavaScript', '-e', POINTER], { timeout: deadlineMs }, (error, stdout) => {
+      const [x = NaN, y = NaN] = stdout.trim().split(' ').map(Number)
+      if (error || !Number.isFinite(x + y)) reject(error ?? new Error('마우스 위치를 읽지 못함'))
+      else resolve({ x, y })
+    })
   })
 }

@@ -48,6 +48,8 @@ export interface Run {
   actionCount: number
   resumeStreak: number
   noProgressStreak: number
+  /** 모델 서버 장애로 이어서 다시 요청한 횟수 */
+  transientRetries: number
   leaseEpoch: number | null
 }
 
@@ -112,6 +114,36 @@ export interface Checkpoint {
   nextStep: string
 }
 
+export interface Artifact {
+  artifactId: string
+  runId: string
+  kind: 'image' | 'tree' | 'log' | 'report'
+  /** 실행을 시작할 때의 저장 위치 기준. runs/<run_id>/로 시작한다 */
+  relativePath: string
+  sha256: string
+  bytes: number
+  protected: boolean
+}
+
+export interface RunHistory {
+  createdAt: number
+  endedAt: number | null
+  verifiedBy: string | null
+  actions: {
+    at: number
+    kind: string
+    target: Record<string, unknown>
+    input: string | null
+    status: ActionStatus
+    errorCode: string | null
+  }[]
+  errors: { code: string; count: number }[]
+  evidence: (Pick<Artifact, 'artifactId' | 'kind' | 'relativePath' | 'protected'> & {
+    observationId: string
+    at: number
+  })[]
+}
+
 export interface ResumeLimits {
   maxConsecutiveResumes: number
   maxNoProgress: number
@@ -135,6 +167,8 @@ export interface RunStore {
     now: number,
     limits: ResumeLimits,
   ): { allowed: true } | { allowed: false; reason: string }
+  /** 모델 서버 장애 뒤 다시 요청한 횟수. 답을 받으면 0으로 되돌린다 */
+  setTransientRetries(runId: string, count: number, now: number): void
   acquireLease(runId: string, pid: number, now: number, ttlMs: number): number | undefined
   releaseLease(runId: string, epoch: number): void
   recordObservation(o: {
@@ -145,8 +179,11 @@ export interface RunStore {
     mode: 'structure' | 'visual'
     contentHash: string
     complete: boolean
+    artifactId?: string
     now: number
   }): void
+  /** 이 관측들의 증거를 실행 중 정리에서 지우지 않는다. 이 실행의 관측이 아니면 무시한다 */
+  protectEvidence(runId: string, observationIds: readonly string[]): void
   /** 상태, 예산, 미확정 조작, lease를 확인하고 PREPARED를 기록한다 */
   prepareAction(action: NewAction, epoch: number, now: number): { ok: true } | { ok: false; code: ErrorCode }
   saveApproval(approval: Approval): void

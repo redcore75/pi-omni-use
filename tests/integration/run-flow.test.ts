@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
@@ -43,6 +43,9 @@ async function setup(
     settings?: object
     keepAwake?: KeepAwake
     run?: object
+    config?: object
+    heartbeatMs?: number
+    select?: (title: string, options: string[]) => string | undefined
   } = {},
 ) {
   const appDir = more.appDir ?? mkdtempSync(join(tmpdir(), 'omni 앱 '))
@@ -50,6 +53,7 @@ async function setup(
     targets: [{ id: 'app', kind: 'desktop', app: {} }],
     storage: { minFreeBytes: 1 },
     ...(more.run ? { run: more.run } : {}),
+    ...more.config,
   }
   writeFileSync(join(appDir, 'config.json'), JSON.stringify(config))
   const driver = new MockDriver()
@@ -70,14 +74,20 @@ async function setup(
     ...(more.tokensPerSecond ? { tokensPerSecond: more.tokensPerSecond } : {}),
     ...(more.settings ? { settings: more.settings } : {}),
     extension: (api) => {
-      session = assemble(api, { appDir, driver, indicator, ...(more.keepAwake ? { keepAwake: more.keepAwake } : {}) })
+      session = assemble(api, {
+        appDir,
+        driver,
+        indicator,
+        ...(more.keepAwake ? { keepAwake: more.keepAwake } : {}),
+        ...(more.heartbeatMs ? { heartbeatMs: more.heartbeatMs } : {}),
+      })
     },
     ui: {
       confirm: async (title) => {
         asked.push(title)
         return more.confirm?.(title) ?? !title.includes('마우스')
       },
-      select: async (_title, options) => options[0],
+      select: async (title, options) => (more.select ? more.select(title, options) : options[0]),
       notify: (message) => void notes.push(message),
       setStatus: () => {},
     },
@@ -424,4 +434,130 @@ test('T31 시작하지 못하면 절전 방지도 푼다', async (t) => {
   f.driver.capabilities = async () => Promise.reject(new Error('화면 없음'))
   await f.session.prompt('/cu-start 메모를 저장')
   assert.deepEqual([f.cu.isActive(), log], [false, ['hold', 'release']])
+})
+
+const down = () => fauxAssistantMessage('', { stopReason: 'error', errorMessage: '503 service unavailable' })
+const FAST_RETRY = { retry: { enabled: true, maxRetries: 10, baseDelayMs: 1 } }
+
+test('T12 Pi가 다시 요청하는 동안 RETRY_WAIT이고, 답을 받으면 이어 간다', async (t) => {
+  const f = await setup(t, [down(), down(), ...done()], { settings: FAST_RETRY })
+  const states: (string | undefined)[] = []
+  f.session.subscribe((event) => event.type === 'auto_retry_start' && states.push(f.cu.controller?.run?.state))
+  await f.command('/cu-start 메모를 저장')
+  assert.deepEqual(states, ['RETRY_WAIT', 'RETRY_WAIT'])
+  assert.deepEqual([f.cu.controller?.run?.state, f.cu.controller?.run?.transientRetries], ['COMPLETED', 0])
+  assert.equal(f.driver.sent.length, 1)
+})
+
+test('T12 Pi 설정이 더 많아도 다시 요청은 3번까지고, 멈춘 뒤 이유를 알린다', async (t) => {
+  const f = await setup(t, Array.from({ length: 9 }, down), { settings: FAST_RETRY })
+  await f.command('/cu-start 메모를 저장')
+  const run = f.cu.controller?.run
+  assert.deepEqual([f.faux.state.callCount, run?.state, run?.stateReason], [4, 'PAUSED', 'model_error'])
+  assert.equal(f.notes.filter((n) => n.includes('모델 서버가 답하지 않습니다')).length, 1)
+})
+
+test('T12 Pi의 자동 재시도를 껐으면 더 요청하지 않고 멈춘다', async (t) => {
+  const f = await setup(t, [down(), down()], { settings: { retry: { enabled: false } } })
+  await f.command('/cu-start 메모를 저장')
+  assert.deepEqual([f.faux.state.callCount, f.cu.controller?.run?.stateReason], [1, 'model_error'])
+})
+
+const until = async (ready: () => boolean) => {
+  for (let i = 0; i < 300 && !ready(); i++) await new Promise((resolve) => setTimeout(resolve, 10))
+  assert.ok(ready())
+}
+const BACK = '화면 잠금이 풀렸습니다. 이어서 진행할까요?'
+/** 첫 관측 뒤에 화면이 잠긴다 */
+async function lockedRun(t: TestContext, more: Parameters<typeof setup>[2] = {}) {
+  const f = await setup(t, [observe(), press('저장'), fauxAssistantMessage('멈춤'), ...done()], {
+    heartbeatMs: 20,
+    ...more,
+  })
+  const getTree = f.driver.getTree.bind(f.driver)
+  let first = true
+  f.driver.getTree = async (id) => {
+    if (!first) return getTree(id)
+    first = false
+    const tree = await getTree(id)
+    f.driver.session = { sessionReady: false, problem: 'locked' }
+    await until(() => f.cu.controller?.run?.state === 'PAUSED')
+    return tree
+  }
+  await f.command('/cu-start 메모를 저장')
+  assert.deepEqual([f.cu.controller?.run?.stateReason, f.driver.sent.length], ['locked', 0])
+  return f
+}
+
+test('T31 잠금이 풀리면 묻고, 승인하면 이어 간다', async (t) => {
+  const f = await lockedRun(t)
+  await new Promise((resolve) => setTimeout(resolve, 100))
+  assert.ok(!f.asked.includes(BACK), '잠긴 동안에는 묻지 않는다')
+  f.driver.session = { sessionReady: true }
+  await until(() => f.cu.controller?.run?.state === 'COMPLETED')
+  await f.session.waitForIdle()
+  assert.deepEqual([f.asked.filter((title) => title === BACK).length, f.driver.sent.length], [1, 1])
+})
+
+test('T31 거부하면 다시 묻지 않고 멈춰 있는다. manual이면 묻지 않는다', async (t) => {
+  const refused = await lockedRun(t, { confirm: (title) => title !== BACK && !title.includes('마우스') })
+  const manual = await lockedRun(t, { run: { onUnlock: 'manual' } })
+  for (const f of [refused, manual]) f.driver.session = { sessionReady: true }
+  await until(() => refused.asked.includes(BACK))
+  await new Promise((resolve) => setTimeout(resolve, 200))
+  assert.deepEqual(
+    [refused, manual].map((f) => [f.asked.filter((title) => title === BACK).length, f.cu.controller?.run?.state]),
+    [
+      [1, 'PAUSED'],
+      [0, 'PAUSED'],
+    ],
+  )
+})
+
+const visual = () => fauxAssistantMessage(fauxToolCall('cu_observe', { targetId: 'app', mode: 'visual' }))
+/** 캡처 두 장을 남기고 끝난 실행 */
+async function captured(t: TestContext, more: Parameters<typeof setup>[2] = {}) {
+  const f = await setup(t, [visual(), visual(), observe(), press('저장'), finish(), fauxAssistantMessage('끝')], more)
+  let n = 0
+  f.driver.capture = async (windowId) => {
+    const path = join(f.appDir, `cap-${++n}.png`)
+    writeFileSync(path, ONE_PIXEL)
+    return { windowId, path, widthPx: 1, heightPx: 1, windowBounds: f.driver.windows[0]!.bounds }
+  }
+  await f.command('/cu-start 메모를 저장')
+  return { ...f, run: f.cu.controller!.run! }
+}
+
+test('T30 캡처는 실행 폴더에만 남고 모델과 Pi 세션에는 경로가 가지 않는다', async (t) => {
+  const f = await captured(t)
+  assert.equal(readdirSync(join(f.appDir, 'runs', f.run.runId, 'captures')).length, 2)
+  assert.deepEqual(
+    readdirSync(f.appDir).filter((name) => name.endsWith('.png')),
+    [],
+  )
+  assert.doesNotMatch(JSON.stringify(f.session.messages), /captures|art-|\.png/)
+})
+
+test('T30 /cu-report는 확인한 것과 고른 캡처만 내보낸다', async (t) => {
+  let asks = 0
+  const f = await captured(t, { select: (_title, options) => options[asks++ === 0 ? 2 : 0] })
+  await f.session.prompt('/cu-report')
+  const exported = /내보냈습니다: (.*)$/m.exec(f.notes.at(-1) ?? '')?.[1] ?? ''
+  assert.ok(existsSync(exported), f.notes.at(-1))
+  const files = readdirSync(join(exported, '..')).sort()
+  assert.equal(files.length, 2)
+  const body = readFileSync(exported, 'utf8')
+  assert.match(body, /목표: 메모를 저장[^]*결과: 완료 \(사용자 확인\)/)
+  assert.ok(body.includes(`](${files.find((name) => name.endsWith('.png'))})`))
+  assert.equal(readFileSync(join(exported, '../../.gitignore'), 'utf8'), '*\n')
+  assert.ok(existsSync(join(f.appDir, 'runs', f.run.runId, 'report/report.md')))
+})
+
+test('T30 내보내기를 거부하면 원본만 남긴다', async (t) => {
+  const f = await captured(t, { confirm: (title) => !title.includes('내보낼까요') && !title.includes('마우스') })
+  await f.session.prompt(`/cu-report ${f.run.runId}`)
+  assert.match(f.notes.at(-1) ?? '', /보고서를 만들었습니다[^]*내보내지 않았습니다/)
+  assert.ok(existsSync(join(f.appDir, 'runs', f.run.runId, 'report/report.md')))
+  await f.session.prompt('/cu-report run-none')
+  assert.match(f.notes.at(-1) ?? '', /보고서를 만들 실행이 없습니다/)
 })

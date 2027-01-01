@@ -101,6 +101,9 @@ export class MockDriver implements DesktopDriver {
   isCovered = false
   covered = async (): Promise<boolean> => this.isCovered
 
+  /** 마우스 위치. 넣지 않으면 읽을 수 없는 환경이다 */
+  pointer?: NonNullable<DesktopDriver['pointer']>
+
   raised: string[] = []
   onRaise: () => Promise<void> = async () => {}
 

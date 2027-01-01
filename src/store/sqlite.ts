@@ -2,12 +2,14 @@ import { DatabaseSync, type SQLInputValue, type SQLOutputValue } from 'node:sqli
 import {
   type ActionStatus,
   type Approval,
+  type Artifact,
   type Checkpoint,
   type NewAction,
   type NewRun,
   type OpenAction,
   type ResumeLimits,
   type Run,
+  type RunHistory,
   type RunState,
   type RunStore,
   type SentAction,
@@ -143,6 +145,10 @@ export class SqliteStore implements RunStore {
     })
   }
 
+  setTransientRetries(runId: string, count: number, now: number): void {
+    this.#run('UPDATE runs SET transient_retries = ?, updated_at = ? WHERE run_id = ?', count, now, runId)
+  }
+
   acquireLease(runId: string, pid: number, now: number, ttlMs: number): number | undefined {
     return this.#tx(() => {
       const row = this.#get('SELECT epoch, holder_run_id, expires_at FROM input_lease WHERE id = 1')
@@ -186,9 +192,9 @@ export class SqliteStore implements RunStore {
   recordObservation(o: Parameters<RunStore['recordObservation']>[0]): void {
     this.#run(
       `INSERT INTO observations (observation_id, run_id, target_id, window_id, mode, revision, content_hash,
-        complete, created_at)
+        complete, artifact_id, created_at)
        VALUES (?, ?, ?, ?, ?,
-        (SELECT COALESCE(MAX(revision), 0) + 1 FROM observations WHERE run_id = ? AND target_id = ?), ?, ?, ?)`,
+        (SELECT COALESCE(MAX(revision), 0) + 1 FROM observations WHERE run_id = ? AND target_id = ?), ?, ?, ?, ?)`,
       o.observationId,
       o.runId,
       o.targetId,
@@ -198,8 +204,126 @@ export class SqliteStore implements RunStore {
       o.targetId,
       o.contentHash,
       o.complete ? 1 : 0,
+      o.artifactId ?? null,
       o.now,
     )
+  }
+
+  protectEvidence(runId: string, observationIds: readonly string[]): void {
+    for (const id of observationIds) {
+      this.#run(
+        `UPDATE artifacts SET protected = 1 WHERE run_id = ? AND artifact_id =
+          (SELECT artifact_id FROM observations WHERE observation_id = ? AND run_id = ?)`,
+        runId,
+        id,
+        runId,
+      )
+    }
+  }
+
+  addArtifact(a: Artifact, retentionUntil: number): void {
+    this.#run(
+      `INSERT INTO artifacts (artifact_id, run_id, kind, relative_path, sha256, bytes, protected, retention_until)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT (relative_path) DO UPDATE SET sha256 = excluded.sha256, bytes = excluded.bytes`,
+      a.artifactId,
+      a.runId,
+      a.kind,
+      a.relativePath,
+      a.sha256,
+      a.bytes,
+      a.protected ? 1 : 0,
+      retentionUntil,
+    )
+  }
+
+  removeArtifact(artifactId: string): void {
+    this.#run('DELETE FROM artifacts WHERE artifact_id = ?', artifactId)
+  }
+
+  artifacts(runId: string): Artifact[] {
+    return this.#db.prepare('SELECT * FROM artifacts WHERE run_id = ? ORDER BY rowid').all(runId).map(toArtifact)
+  }
+
+  /** 실행 중에 지워도 되는 캡처와 트리. 오래된 순서다. 관측 방식마다 최신 하나는 모델이 아직 보고 있을 수 있어 뺀다 */
+  disposableArtifacts(runId: string): Artifact[] {
+    const rows = this.#db
+      .prepare(
+        `SELECT * FROM artifacts WHERE run_id = ? AND protected = 0 AND kind IN ('image', 'tree')
+           AND artifact_id NOT IN (SELECT artifact_id FROM observations WHERE artifact_id IS NOT NULL AND rowid IN
+             (SELECT MAX(rowid) FROM observations WHERE run_id = ? GROUP BY mode))
+         ORDER BY rowid`,
+      )
+      .all(runId, runId)
+    return rows.map(toArtifact)
+  }
+
+  /** runId가 없으면 모든 실행의 합 */
+  evidenceBytes(runId?: string): number {
+    const sum = 'SELECT COALESCE(SUM(bytes), 0) AS n FROM artifacts'
+    return num((runId ? this.#get(`${sum} WHERE run_id = ?`, runId) : this.#get(sum))?.n)
+  }
+
+  /** 정리를 판단할 실행. 오래된 순서다. 결과를 모르는 조작이 있거나 끝나지 않았으면 keep이다 */
+  runsForCleanup(): { runId: string; dataRoot: string; at: number; keep: boolean }[] {
+    const rows = this.#db
+      .prepare(
+        `SELECT run_id, data_root, COALESCE(ended_at, updated_at) AS at, state, ended_at IS NULL
+           OR EXISTS (SELECT 1 FROM actions a WHERE a.run_id = r.run_id AND a.status = 'UNKNOWN') AS keep
+         FROM runs r WHERE ended_at IS NOT NULL OR state = 'PAUSED' ORDER BY at`,
+      )
+      .all()
+    return rows.map((row) => ({
+      runId: text(row.run_id),
+      dataRoot: text(row.data_root),
+      at: num(row.at),
+      keep: num(row.keep) === 1,
+    }))
+  }
+
+  deleteRun(runId: string): void {
+    this.#run('DELETE FROM runs WHERE run_id = ?', runId)
+  }
+
+  latestRun(): Run | undefined {
+    const row = this.#get('SELECT * FROM runs ORDER BY created_at DESC, rowid DESC LIMIT 1')
+    return row && toRun(row)
+  }
+
+  /** 보고서에 적을 기록. 입력한 글자는 저장하지 않으므로 글자 수만 있다 */
+  history(runId: string): RunHistory | undefined {
+    const row = this.#get('SELECT created_at, ended_at, verified_by FROM runs WHERE run_id = ?', runId)
+    if (!row) return undefined
+    const all = (sql: string) => this.#db.prepare(sql).all(runId)
+    return {
+      createdAt: num(row.created_at),
+      endedAt: row.ended_at === null ? null : num(row.ended_at),
+      verifiedBy: row.verified_by === null ? null : text(row.verified_by),
+      actions: all('SELECT * FROM actions WHERE run_id = ? ORDER BY rowid').map((a) => ({
+        at: num(a.created_at),
+        kind: text(a.kind),
+        target: JSON.parse(text(a.target_json)) as Record<string, unknown>,
+        input: a.input_redacted === null ? null : text(a.input_redacted),
+        status: text(a.status) as ActionStatus,
+        errorCode: a.error_code === null ? null : text(a.error_code),
+      })),
+      errors: all(
+        `SELECT json_extract(payload_redacted, '$.code') AS code, COUNT(*) AS n FROM events
+         WHERE run_id = ? AND type = 'tool_error' GROUP BY code ORDER BY n DESC, code`,
+      ).map((e) => ({ code: text(e.code), count: num(e.n) })),
+      evidence: all(
+        `SELECT a.artifact_id, a.kind, a.relative_path, a.protected, MIN(o.created_at) AS at, o.observation_id
+         FROM artifacts a JOIN observations o USING (artifact_id) WHERE a.run_id = ? GROUP BY a.artifact_id
+         ORDER BY a.rowid`,
+      ).map((e) => ({
+        artifactId: text(e.artifact_id),
+        kind: text(e.kind) as Artifact['kind'],
+        relativePath: text(e.relative_path),
+        protected: num(e.protected) === 1,
+        observationId: text(e.observation_id),
+        at: num(e.at),
+      })),
+    }
   }
 
   prepareAction(action: NewAction, epoch: number, now: number): ReturnType<RunStore['prepareAction']> {
@@ -406,6 +530,16 @@ export class SqliteStore implements RunStore {
   }
 }
 
+const toArtifact = (row: Row): Artifact => ({
+  artifactId: text(row.artifact_id),
+  runId: text(row.run_id),
+  kind: text(row.kind) as Artifact['kind'],
+  relativePath: text(row.relative_path),
+  sha256: text(row.sha256),
+  bytes: num(row.bytes),
+  protected: num(row.protected) === 1,
+})
+
 function toRun(row: Row): Run {
   return {
     runId: text(row.run_id),
@@ -422,6 +556,7 @@ function toRun(row: Row): Run {
     actionCount: num(row.action_count),
     resumeStreak: num(row.resume_streak),
     noProgressStreak: num(row.no_progress_streak),
+    transientRetries: num(row.transient_retries),
     leaseEpoch: row.lease_epoch === null ? null : num(row.lease_epoch),
   }
 }

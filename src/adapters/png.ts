@@ -88,6 +88,27 @@ export function encodePng({ width, height, channels, data }: Pixels): Buffer {
   ])
 }
 
+/** 일부만 남긴다. 범위는 이미지 안이어야 한다 */
+export function cropPng(bytes: Buffer, at: { x: number; y: number; width: number; height: number }): Buffer {
+  const { width, height, channels, data } = decodePng(bytes)
+  if (at.x < 0 || at.y < 0 || at.x + at.width > width || at.y + at.height > height) throw new Error('이미지 밖입니다')
+  return encodePng({ width: at.width, height: at.height, channels, data: cut(data, width, channels, at) })
+}
+
+function cut(
+  data: Buffer,
+  stride: number,
+  channels: number,
+  at: { x: number; y: number; width: number; height: number },
+): Buffer {
+  const out = Buffer.alloc(at.width * at.height * channels)
+  for (let row = 0; row < at.height; row++) {
+    const from = ((at.y + row) * stride + at.x) * channels
+    data.copy(out, row * at.width * channels, from, from + at.width * channels)
+  }
+  return out
+}
+
 /** 이보다 두꺼운 테두리는 없다고 본다. 배율 300%에서 약 24px이다 */
 const MAX_BORDER = 32
 
@@ -131,10 +152,5 @@ export function trimShadow(image: Pixels, window: { width: number; height: numbe
   // 창보다 작으면 창 안의 투명한 부분을 그림자로 잘못 본 것이다
   if (w < window.width - 2 || h < window.height - 2 || !fits(w, h)) return undefined
   if (w === width && h === height) return image
-  const out = Buffer.alloc(w * h * 4)
-  for (let row = 0; row < h; row++) {
-    const from = ((y + row) * width + x) * 4
-    data.copy(out, row * w * 4, from, from + w * 4)
-  }
-  return { width: w, height: h, channels, data: out }
+  return { width: w, height: h, channels, data: cut(data, width, channels, { x, y, width: w, height: h }) }
 }

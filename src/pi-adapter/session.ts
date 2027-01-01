@@ -1,21 +1,23 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { type ExtensionAPI, type ExtensionContext, resizeImage } from '@earendil-works/pi-coding-agent'
-import { pngSize } from '../adapters/png.ts'
+import { cropPng, pngSize } from '../adapters/png.ts'
 import { isSensitiveApp } from '../adapters/sensitive-apps.ts'
 import { AgentDesktopDriver, bundledDriver } from '../adapters/drivers/agent-desktop.ts'
 import { osExtras, osIndicator } from '../adapters/platform.ts'
 import { type KeepAwake, osKeepAwake } from '../adapters/power.ts'
 import { Controller } from '../core/controller.ts'
+import { CuError } from '../core/errors.ts'
 import type { AwakeHold, Clock, ControlIndicator, DesktopDriver } from '../core/ports.ts'
 import { isEnded, type Run } from '../core/run.ts'
 import { type Config, loadConfig, type TargetConfig } from '../schemas/config.ts'
+import { cleanUp, EvidenceFiles, removeStrayCaptures } from '../store/evidence.ts'
 import { appDirectory, dataDirProblem, freeBytes, makePrivate } from '../store/paths.ts'
 import { SqliteStore } from '../store/sqlite.ts'
 import { modelProblem } from './model.ts'
-import { deadlineNotice, pauseNotice } from './notices.ts'
+import { cleanupNotice, deadlineNotice, pauseNotice } from './notices.ts'
 import { TOOL_NAMES, type ToolReply } from './tools.ts'
 
 const HEARTBEAT_MS = 10_000
@@ -25,6 +27,8 @@ export interface Overrides {
   driver?: DesktopDriver
   indicator?: ControlIndicator
   keepAwake?: KeepAwake
+  /** 주기 검사 간격 */
+  heartbeatMs?: number
 }
 
 const systemClock: Clock = {
@@ -50,6 +54,10 @@ export class Session {
   #previousTools: string[] | undefined
   #ctx: ExtensionContext | undefined
   #timer: NodeJS.Timeout | undefined
+  /** 잠금이나 절전이 끝나 이어 갈 수 있을 때 부른다. 사용자에게 묻고 재개한다 */
+  onBack: ((ctx: ExtensionContext, run: Run) => Promise<void>) | undefined
+  /** 이번에 멈춘 뒤 이미 물었는지 */
+  #offered = false
 
   constructor(pi: ExtensionAPI, overrides: Overrides) {
     this.#pi = pi
@@ -132,19 +140,43 @@ export class Session {
       targets: config.targets,
       platform: process.platform,
       env: process.env,
-      capturePath: () => join(makePrivate(join(root, 'captures')), `${randomUUID()}.png`),
+      // 저장 위치가 빠졌으면 그 자리에 새 폴더를 만들지 않는다
+      capturePath: () => {
+        const at = this.controller?.run?.dataRoot ?? root
+        if (!existsSync(at)) throw new CuError('STORAGE_UNAVAILABLE')
+        return join(makePrivate(join(at, 'captures')), `${randomUUID()}.png`)
+      },
       imageSize: pngSize,
       ...osExtras(process.platform, process.env),
     })
   }
 
-  /** 실행을 시작하거나 이어 가기 전에 설정과 자원을 준비한다 */
-  prepare(ctx: ExtensionContext): { controller: Controller; config: Config; dataRoot: string; configHash: string } {
+  /** 기간이 지났거나 전체 용량을 넘긴 끝난 실행을 지운다. 설정을 읽을 수 없으면 기준을 모르므로 지우지 않는다 */
+  cleanUp(ctx: ExtensionContext): void {
+    let config: Config
+    try {
+      config = this.loadConfig(ctx)
+    } catch {
+      return
+    }
+    for (const root of new Set([this.appDir, config.storage.dataDir ?? this.appDir]))
+      removeStrayCaptures(join(root, 'captures'), Date.now())
+    const notice = cleanupNotice(cleanUp(this.store(), config.storage, Date.now()))
+    if (notice) ctx.ui.notify(notice, 'warning')
+  }
+
+  /** 다른 실행이 진행 중이거나 모델이 조건에 맞지 않으면 던진다 */
+  assertFree(ctx: ExtensionContext): void {
     if (this.isActive() && this.controller?.run?.state !== 'PAUSED') {
       throw new Error('이미 진행 중인 실행이 있습니다. /cu-stop으로 끝낸 뒤 시작하세요.')
     }
     const problem = modelProblem(ctx.model)
     if (problem) throw new Error(problem)
+  }
+
+  /** 실행을 시작하거나 이어 가기 전에 설정과 자원을 준비한다 */
+  prepare(ctx: ExtensionContext): { controller: Controller; config: Config; dataRoot: string; configHash: string } {
+    this.assertFree(ctx)
     const config = this.loadConfig(ctx)
     const dataRoot = this.dataRoot(config)
     this.#ctx = ctx
@@ -152,6 +184,7 @@ export class Session {
     this.controller = new Controller({
       store: this.store(),
       driver: this.driver(config, dataRoot),
+      evidence: new EvidenceFiles(this.store(), config.storage, () => Date.now()),
       clock: systemClock,
       config,
       pid: process.pid,
@@ -168,16 +201,11 @@ export class Session {
         if (!at?.hasUI) return undefined
         return at.ui.confirm(title, message, timeoutMs ? { timeout: timeoutMs } : {})
       },
-      loadImage: async (capture, maxLongEdge) => {
-        if (!existsSync(capture.path)) return undefined
-        try {
-          const size = { maxWidth: maxLongEdge, maxHeight: maxLongEdge }
-          const image = await resizeImage(readFileSync(capture.path), 'image/png', size)
-          return image ? { data: image.data, mimeType: image.mimeType } : undefined
-        } finally {
-          // 증거 보존(D-1)을 만들기 전에는 캡처를 남기지 않는다
-          rmSync(capture.path, { force: true })
-        }
+      loadImage: async (path, maxLongEdge, cropPx) => {
+        const bytes = readFileSync(path)
+        const size = { maxWidth: maxLongEdge, maxHeight: maxLongEdge }
+        const image = await resizeImage(cropPx ? cropPng(bytes, cropPx) : bytes, 'image/png', size)
+        return image ? { data: image.data, mimeType: image.mimeType } : undefined
       },
       onState: (run) => this.#onState(run),
       onPoint: async (at) => this.#indicator?.point(at),
@@ -192,7 +220,7 @@ export class Session {
 
   /** 시작을 확인받을 때 보여 줄 절전 안내 */
   awakeNotice(config: Config): string {
-    if (!this.#keepAwake) return '절전 방지는 아직 지원하지 않습니다. PC가 잠들거나 잠기면 조작이 멈춥니다.'
+    if (!this.#keepAwake) return '이 OS에서는 절전을 막지 못합니다. PC가 잠들거나 잠기면 조작이 멈춥니다.'
     if (config.run.keepAwake === 'on') return '실행하는 동안 PC가 잠들거나 화면이 꺼지지 않게 합니다.'
     return 'PC가 잠들거나 잠기면 조작이 멈춥니다.'
   }
@@ -256,6 +284,7 @@ export class Session {
       void this.#indicator?.hide()
       void this.releaseAwake()
     } else if (this.#awake) this.#awake.runId = run.runId
+    if (run.state === 'RUNNING') this.#offered = false
     this.#ctx?.ui.setStatus('cu', isEnded(run.state) ? undefined : `CU ${run.state}`)
     const notice = run.state === 'PAUSED' ? pauseNotice(run.stateReason, process.platform) : undefined
     if (notice) this.#ctx?.ui.notify(`실행을 멈췄습니다. ${notice}\n이어서 하려면 /cu-resume ${run.runId}`, 'warning')
@@ -274,7 +303,20 @@ export class Session {
       this.#previousTools = this.#pi.getActiveTools().filter((name) => !name.startsWith('cu_'))
       this.#pi.setActiveTools([...TOOL_NAMES])
     }
-    this.#timer ??= setInterval(() => this.controller?.heartbeat(), HEARTBEAT_MS).unref()
+    this.#timer ??= setInterval(() => void this.#beat(), this.#overrides.heartbeatMs ?? HEARTBEAT_MS).unref()
+  }
+
+  async #beat(): Promise<void> {
+    const { controller } = this
+    await controller?.heartbeat()
+    const ctx = this.#ctx
+    if (this.#offered || this.config?.run.onUnlock !== 'ask' || !ctx?.hasUI || !ctx.isIdle()) return
+    if (!(await controller?.canOfferResume()) || this.#offered || this.controller !== controller) return
+    const run = controller?.run
+    if (!run) return
+    this.#offered = true
+    // 답을 기다리는 동안에도 주기 검사는 계속한다
+    await this.onBack?.(ctx, run)
   }
 }
 

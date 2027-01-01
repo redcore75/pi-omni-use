@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto'
 import { Controller, type ControllerDeps } from '../../src/core/controller.ts'
-import type { Clock } from '../../src/core/ports.ts'
+import { CuError } from '../../src/core/errors.ts'
+import type { Clock, LogEntry } from '../../src/core/ports.ts'
 import type { Run } from '../../src/core/run.ts'
 import { loadConfig } from '../../src/schemas/config.ts'
 import { SqliteStore } from '../../src/store/sqlite.ts'
@@ -24,9 +25,27 @@ export function fixture(settings: { config?: object; answers?: (boolean | undefi
   const states: string[] = []
   const answers = [...(settings.answers ?? [])]
   let n = 0
+  /** 저장한 증거. storage.full을 켜면 저장하지 못한다 */
+  const storage = { full: false, trees: [] as string[], images: [] as string[], logs: [] as LogEntry[] }
+  const save = (to: string[], what: string) => {
+    if (storage.full) throw new CuError('STORAGE_UNAVAILABLE')
+    to.push(what)
+  }
+  const crops: unknown[] = []
   const deps: ControllerDeps = {
     store,
     driver,
+    evidence: {
+      saveTree: (run, content) => {
+        save(storage.trees, content)
+        return keep(store, run.runId, 'tree', `t-${storage.trees.length}`)
+      },
+      saveImage: (run, path) => {
+        save(storage.images, path)
+        return { id: keep(store, run.runId, 'image', `i-${storage.images.length}`), path }
+      },
+      log: (_run, entry) => void storage.logs.push(entry),
+    },
     clock,
     pid: 1,
     config: loadConfig({ targets: [{ id: 'app', kind: 'desktop', app: {} }], ...settings.config }),
@@ -37,7 +56,10 @@ export function fixture(settings: { config?: object; answers?: (boolean | undefi
       asked.push(`${title} ${message}`)
       return answers.shift()
     },
-    loadImage: async () => ({ data: 'aW1hZ2U=', mimeType: 'image/png' }),
+    loadImage: async (_path, _edge, cropPx) => {
+      crops.push(cropPx)
+      return { data: 'aW1hZ2U=', mimeType: 'image/png' }
+    },
     onState: (run: Run) => void states.push(run.state),
   }
   const controller = new Controller(deps)
@@ -60,7 +82,14 @@ export function fixture(settings: { config?: object; answers?: (boolean | undefi
   }
   const act = async (args: Parameters<Controller['act']>[0], signal?: AbortSignal) =>
     JSON.parse((await controller.act(args, signal)).text)
-  return { driver, clock, store, asked, states, deps, controller, start, look, act }
+  return { driver, storage, crops, clock, store, asked, states, deps, controller, start, look, act }
+}
+
+/** DB에는 실제로 기록해야 관측이 가리킬 수 있다 */
+function keep(store: SqliteStore, runId: string, kind: 'tree' | 'image', artifactId: string): string {
+  const relativePath = `runs/${runId}/${artifactId}`
+  store.addArtifact({ artifactId, runId, kind, relativePath, sha256: 'x', bytes: 1, protected: false }, 0)
+  return artifactId
 }
 
 function byLabel(seen: { elements: { id: string; label: string }[] }, label: string): string {

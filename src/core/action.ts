@@ -13,6 +13,8 @@ const QUERY_MS = 5_000
 const SETTLE_TRIES = 4
 const SETTLE_MS = 300
 const APPROVAL_MS = 60_000
+/** 손이 닿아 살짝 흔들린 것은 넘긴다 */
+const MOVED = 5
 export const MAX_REPEATS = 3
 
 export interface ActionContext {
@@ -37,6 +39,8 @@ export interface ActionContext {
   observe(): Promise<Observation>
   /** 보내기 직전에 누르거나 입력할 화면 좌표를 알린다 */
   onPoint?(at: Point): Promise<void>
+  /** 마우스의 현재 위치. 실제 마우스를 쓰는 실행에서만 있다. 읽지 못하면 undefined */
+  pointer?(): Promise<Point | undefined>
 }
 
 export interface ActionOutcome {
@@ -47,6 +51,8 @@ export interface ActionOutcome {
   after?: Observation
   /** 보내는 순간 마우스가 움직이거나 다른 창이 끼어들었다고 드라이버가 답했다 */
   interrupted?: boolean
+  /** 보낸 뒤 사용자가 마우스를 움직였다 */
+  takenOver?: boolean
 }
 
 /**
@@ -114,6 +120,8 @@ export async function performAction(args: ActArgs, ctx: ActionContext): Promise<
   }
   let request: ActionRequest | undefined
   let at: Point | undefined
+  // 여기부터 보내기 직전까지는 이 프로그램이 마우스를 움직이지 않는다
+  const mouse = await ctx.pointer?.()
   try {
     // 화살표가 움직이는 동안 화면이 바뀔 수 있으므로 다시 확인하기 전에 가리킨다
     const from = place?.from
@@ -121,6 +129,7 @@ export async function performAction(args: ActArgs, ctx: ActionContext): Promise<
     at = before && screenPoint(spot, before.window.bounds)
     if (at) await ctx.onPoint?.(at)
     if (before && place) request = await recheck(args, ctx, before, nodes, place, approvalId !== undefined)
+    if (hasMoved(mouse, await ctx.pointer?.())) return notSent('USER_TAKEOVER')
     if (ctx.signal?.aborted) return notSent('SESSION_UNAVAILABLE')
   } catch (error) {
     return notSent(error instanceof CuError ? error.code : 'DRIVER_FAILED')
@@ -161,6 +170,8 @@ export async function performAction(args: ActArgs, ctx: ActionContext): Promise<
   }
   store.settleAction(actionId, 'SENT', 'EXECUTED', clock.now(), { delivery: result.delivery })
 
+  // 드라이버가 끝났으므로 여기부터 화면을 확인하는 동안에도 마우스는 사용자만 움직인다
+  const rest = ctx.pointer?.()
   // 다른 창이 덮은 순간에 보낸 스크롤도 드라이버가 보냈다고 답할 때가 있다(검증 기록 41장). 창이 비키기 전에 바로 본다
   if (args.action === 'scroll' && run.physicalInput && !interrupted && before) {
     const { id, bounds } = before.window
@@ -169,22 +180,31 @@ export async function performAction(args: ActArgs, ctx: ActionContext): Promise<
     interrupted = (await covered?.catch(() => false)) ?? false
   }
 
+  const outcome = await confirm()
+  return hasMoved(await rest, await ctx.pointer?.()) ? { ...outcome, takenOver: true } : outcome
+
   // 드라이버의 성공 반환은 증거가 아니다. 새 관측에서 달라진 것을 확인한다
-  const typed = args.action === 'type' ? { text: args.text ?? '', node: nodes[0] } : undefined
-  let after: Observation | undefined
-  for (let i = 0; i < SETTLE_TRIES; i++) {
-    if (i > 0) await clock.sleep(SETTLE_MS)
-    after = await ctx.observe().catch(() => undefined)
-    if (after && (typed ? hasText(after, typed.text, typed.node) : after.signature !== before?.signature)) {
-      return settle('EXECUTED', 'VERIFIED', undefined, after)
+  async function confirm(): Promise<ActionOutcome> {
+    const typed = args.action === 'type' ? { text: args.text ?? '', node: nodes[0] } : undefined
+    let after: Observation | undefined
+    for (let i = 0; i < SETTLE_TRIES; i++) {
+      if (i > 0) await clock.sleep(SETTLE_MS)
+      after = await ctx.observe().catch(() => undefined)
+      if (after && (typed ? hasText(after, typed.text, typed.node) : after.signature !== before?.signature)) {
+        return settle('EXECUTED', 'VERIFIED', undefined, after)
+      }
     }
+    if (!after) return settle('EXECUTED', 'UNKNOWN', 'DELIVERY_UNKNOWN')
+    if (!interrupted) return settle('EXECUTED', 'FAILED', typed ? 'TEXT_MISMATCH' : undefined, after)
+    // 이유를 기록해 두어야 같은 조작을 되풀이한 횟수에서 뺄 수 있다. 모델에는 오류가 아니라 안내로 알린다
+    const { error: _, ...failed } = settle('EXECUTED', 'FAILED', 'TARGET_NOT_READY', after)
+    return { ...failed, interrupted }
   }
-  if (!after) return settle('EXECUTED', 'UNKNOWN', 'DELIVERY_UNKNOWN')
-  if (!interrupted) return settle('EXECUTED', 'FAILED', typed ? 'TEXT_MISMATCH' : undefined, after)
-  // 이유를 기록해 두어야 같은 조작을 되풀이한 횟수에서 뺄 수 있다. 모델에는 오류가 아니라 안내로 알린다
-  const { error: _, ...failed } = settle('EXECUTED', 'FAILED', 'TARGET_NOT_READY', after)
-  return { ...failed, interrupted }
 }
+
+/** 어느 한쪽이라도 읽지 못했으면 움직였다고 보지 않는다 */
+const hasMoved = (a: Point | undefined, b: Point | undefined): boolean =>
+  a !== undefined && b !== undefined && Math.hypot(a.x - b.x, a.y - b.y) > MOVED
 
 function checkArgs(args: ActArgs): void {
   const need = (ok: unknown, hint: string) => {

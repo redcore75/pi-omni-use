@@ -95,9 +95,9 @@ export interface DesktopDriver {
   covered?(windowId: string, at: Point, options: CallOptions): Promise<boolean>
   act(windowId: string, request: ActionRequest, options: ActionOptions): Promise<ActionResult>
   releaseAll(options: CallOptions): Promise<'released' | 'unsupported'>
+  /** 마우스의 현재 위치. 움직였는지 비교하는 데만 쓴다. 읽을 수 없는 환경에서는 없다 */
+  pointer?(options: CallOptions): Promise<Point>
 }
-
-export type SessionChange = 'locked' | 'unlocked' | 'resumed_from_sleep'
 
 export interface AwakeHold {
   release(): Promise<void>
@@ -105,7 +105,25 @@ export interface AwakeHold {
 
 export interface PowerGuard {
   keepAwake(): Promise<{ held: true; hold: AwakeHold } | { held: false; reason: string }>
-  watchSession(listener: (change: SessionChange) => void): () => void
+}
+
+/** 진단 로그 한 줄. 입력 텍스트와 화면 글자를 넣을 자리를 두지 않는다 */
+export interface LogEntry {
+  event: string
+  ms: number
+  code?: string
+}
+
+type EvidenceOwner = { runId: string; dataRoot: string }
+
+/** 실행별 증거 파일. 저장할 수 없으면 CuError('STORAGE_UNAVAILABLE')를 던진다. 다른 곳에 대신 저장하지 않는다 */
+export interface EvidenceStore {
+  /** 화면 구조와 글자를 저장하고 증거 ID를 돌려준다 */
+  saveTree(run: EvidenceOwner, content: string): string
+  /** 캡처 파일을 실행 폴더로 옮긴다. 실패해도 원래 파일은 남기지 않는다 */
+  saveImage(run: EvidenceOwner, path: string): { id: string; path: string }
+  /** 예외를 던지지 않는다 */
+  log(run: EvidenceOwner, entry: LogEntry): void
 }
 
 export interface Clock {

@@ -6,11 +6,21 @@ import type { ControlIndicator, Point } from '../core/ports.ts'
 import { finished, hasEnded } from './helper-process.ts'
 
 const START_MS = 15_000
-/** 화살표가 도착해 눈에 띌 때까지. 보조 스크립트의 이동 시간(300ms)보다 길어야 한다 */
-const POINT_MS = 450
+/** 화살표가 도착해 눈에 띌 때까지. 이동 시간(300ms)보다 길어야 한다 */
+export const POINT_MS = 450
+
+/** 켜져 있는 표시 하나 */
+export interface Mark {
+  readonly ended: boolean
+  /** 테두리를 다른 창으로 옮긴다. OS의 창 번호다 */
+  follow(window: string): void
+  /** 화살표를 화면 좌표로 옮긴다 */
+  point(at: Point): Promise<void>
+  stop(): Promise<void>
+}
 
 /** 표시를 맡은 보조 프로세스. 표준 입력에 창 번호나 "x y"를 한 줄씩 보내고, 입력이 닫히면 스스로 끝난다 */
-export class IndicatorProcess {
+export class IndicatorProcess implements Mark {
   protected readonly child: ChildProcess
 
   constructor(child: ChildProcess) {
@@ -59,13 +69,13 @@ export class IndicatorProcess {
 
 /** 실행하는 동안 조작하는 창을 표시한다. 표시하지 못해도 실행은 계속하고 한 번 알린다 */
 export class WindowIndicator implements ControlIndicator {
-  #current: Promise<IndicatorProcess | undefined> | undefined
+  #current: Promise<Mark | undefined> | undefined
   #stopped: Promise<unknown> = Promise.resolve()
   #warned = false
-  readonly #start: (window: string) => Promise<IndicatorProcess | undefined>
+  readonly #start: (window: string) => Promise<Mark | undefined>
   readonly #warn: (message: string) => void
 
-  constructor(start: (window: string) => Promise<IndicatorProcess | undefined>, warn: (message: string) => void) {
+  constructor(start: (window: string) => Promise<Mark | undefined>, warn: (message: string) => void) {
     this.#start = start
     this.#warn = warn
   }

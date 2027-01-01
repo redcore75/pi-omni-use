@@ -1,13 +1,15 @@
 import type { Config } from '../schemas/config.ts'
 import type { ActArgs, FinishArgs, NoteArgs, ObserveArgs, WaitArgs } from '../schemas/tools.ts'
 import { type ActionContext, performAction } from './action.ts'
-import type { ImageTransform } from './coordinates.ts'
+import { cropTo, type ImageTransform } from './coordinates.ts'
 import { CuError, type ErrorCode, NEXT } from './errors.ts'
 import { type Observation, ObservationTracker } from './observation.ts'
-import type { Capture, Clock, DesktopDriver, Point, WindowInfo } from './ports.ts'
+import type { Clock, DesktopDriver, EvidenceStore, Point, Tree, WindowInfo } from './ports.ts'
 import { type Checkpoint, isEnded, type Run, type RunState, type RunStore, type SentAction } from './run.ts'
 
 const LEASE_MS = 30_000
+/** 주기 검사가 이보다 오래 끊겼으면 PC가 잠들었다 깬 것이다. 입력 lease도 이때 끝난다 */
+const SLEPT_MS = LEASE_MS
 const QUERY_MS = 5_000
 const POLL_MS = 300
 const MAX_INVALID = 3
@@ -20,6 +22,9 @@ const PAUSING: readonly ErrorCode[] = [
   'DRIVER_FAILED',
 ]
 
+/** 사용자가 멈춘 것이 아니라 화면을 쓸 수 없어 멈춘 이유. 풀리면 이어 갈지 물을 수 있다 */
+const AWAY = ['locked', 'slept']
+
 export interface Reply {
   text: string
   image?: { data: string; mimeType: string }
@@ -28,6 +33,7 @@ export interface Reply {
 export interface ControllerDeps {
   store: RunStore
   driver: DesktopDriver
+  evidence: EvidenceStore
   clock: Clock
   config: Config
   pid: number
@@ -37,7 +43,12 @@ export interface ControllerDeps {
   isSensitive(targetId: string): boolean
   /** 물을 수 없으면 undefined */
   ask(title: string, message: string, timeoutMs?: number): Promise<boolean | undefined>
-  loadImage(capture: Capture, maxLongEdge: number): Promise<{ data: string; mimeType: string } | undefined>
+  /** 캡처 파일을 모델에 보낼 크기로 읽는다. cropPx가 있으면 그 부분만 */
+  loadImage(
+    path: string,
+    maxLongEdge: number,
+    cropPx?: ImageTransform['cropPx'],
+  ): Promise<{ data: string; mimeType: string } | undefined>
   /** 상태가 바뀔 때마다 부른다. 끝났으면 도구 구성을 되돌린다 */
   onState(run: Run): void
   /** 볼 창을 정할 때마다 부른다. 끝난 뒤에 화면을 읽고 조작한다 */
@@ -62,6 +73,8 @@ export const NOT_MOVED =
 /** 사용자가 마우스를 움직이거나 다른 창을 앞으로 꺼내면 생긴다(검증 기록 39장) */
 export const INTERRUPTED =
   'The scroll was interrupted by the mouse or another window, so nothing moved. This does not show that it is the end. Send the same scroll again.'
+/** 자른 이미지를 창 전체로 알면 box를 잘못 고른다 */
+export const REGION = 'The image shows only this region. Later box and region values refer to this image.'
 /** 끝에 닿은 줄 모르면 모델이 스크롤을 되풀이하며 끝내지 않는다 */
 export const AT_END =
   'Nothing moved twice in a row. This is most likely the end in that direction, so do not scroll it that way again. If the screen shows what the goal asks for, call cu_finish.'
@@ -80,6 +93,10 @@ export class Controller {
   #invalid = 0
   #repeatRejected = false
   #stopReason: string | undefined
+  /** 모델이 마지막으로 받은 이미지 */
+  #view: { windowId: string; transform: ImageTransform } | undefined
+  #beatAt: number | undefined
+  #storageFailed = false
 
   constructor(deps: ControllerDeps) {
     this.#d = deps
@@ -161,11 +178,51 @@ export class Controller {
   }
 
   /** lease를 연장하고 기한을 확인한다. 주기적으로 부른다 */
-  heartbeat(): void {
+  async heartbeat(): Promise<void> {
     const run = this.run
     if (!run || isEnded(run.state)) return
-    if (this.#d.clock.now() >= run.deadlineAt) this.#move('DEADLINE', 'time')
-    else if (run.state !== 'PAUSED' && !this.#takeLease()) this.pause('lease')
+    const { clock, driver } = this.#d
+    const slept = this.#slept()
+    this.#beatAt = clock.now()
+    if (clock.now() >= run.deadlineAt) return this.#move('DEADLINE', 'time')
+    if (run.state === 'PAUSED') return
+    if (slept) return this.pause('slept')
+    if (!this.#takeLease()) return this.pause('lease')
+    const caps = await driver.capabilities({ deadlineMs: QUERY_MS }).catch(() => undefined)
+    if (caps?.problem === 'locked') this.#pauseIfRunning(run.runId, 'locked')
+  }
+
+  /** 잠금이나 절전으로 멈췄고 이제 화면을 쓸 수 있는지. 사용자가 멈춘 실행에는 항상 거짓이다 */
+  async canOfferResume(): Promise<boolean> {
+    const run = this.run
+    if (run?.state !== 'PAUSED' || !AWAY.includes(run.stateReason ?? '')) return false
+    const caps = await this.#d.driver.capabilities({ deadlineMs: QUERY_MS }).catch(() => undefined)
+    return caps?.sessionReady === true && this.run?.state === 'PAUSED'
+  }
+
+  /** 모델 요청이 오류로 끝났다. 다시 요청하는 것은 Pi가 하고 여기서는 횟수만 지킨다. 더 요청하면 안 되면 false */
+  modelFailed(): boolean {
+    const run = this.run
+    if (run?.state !== 'RUNNING') return true
+    if (run.transientRetries >= this.#d.config.run.maxTransientRetries) {
+      this.pause('model_error')
+      return false
+    }
+    this.#move('RETRY_WAIT', 'model_error')
+    return true
+  }
+
+  /** Pi가 다시 요청한다 */
+  modelRetried(): void {
+    const run = this.run
+    if (run?.state !== 'RETRY_WAIT') return
+    this.#d.store.setTransientRetries(run.runId, run.transientRetries + 1, this.#d.clock.now())
+    this.#move('RUNNING')
+  }
+
+  modelAnswered(): void {
+    const run = this.run
+    if (run && run.transientRetries > 0) this.#d.store.setTransientRetries(run.runId, 0, this.#d.clock.now())
   }
 
   newTurn(): void {
@@ -187,6 +244,8 @@ export class Controller {
   }
 
   compactStarted(): void {
+    // 컨텍스트가 넘쳐 실패한 요청은 Compact한 뒤 다시 보낸다
+    if (this.run?.state === 'RETRY_WAIT') this.#move('RUNNING')
     if (this.run?.state === 'RUNNING') this.#move('COMPACTING')
   }
 
@@ -209,9 +268,10 @@ export class Controller {
 
   /** Pi가 더 진행하지 않는다. 이어 가기가 거절됐거나 사용자가 중단했거나 모델이 실패했다 */
   async recordSettled(aborted: boolean): Promise<void> {
-    const reason = aborted ? 'user' : (this.#stopReason ?? 'model_stopped')
-    this.#stopReason = undefined
     const run = this.run
+    const failed = run?.state === 'RETRY_WAIT' ? 'model_error' : 'model_stopped'
+    const reason = aborted ? 'user' : (this.#stopReason ?? failed)
+    this.#stopReason = undefined
     if (run && !isEnded(run.state) && run.state !== 'PAUSED') this.pause(reason)
   }
 
@@ -244,27 +304,41 @@ export class Controller {
   }
 
   observe(args: ObserveArgs): Promise<Reply> {
-    return this.#guard(async (run) => {
+    return this.#guard('observe', async (run) => {
       if (args.targetId !== run.targetId) throw new CuError('POLICY_DENIED')
-      if (args.region) throw new CuError('NOT_SUPPORTED', 'region')
-      const { observation, image, others } = await this.#look(run, args.mode ?? 'auto')
+      if (args.region && args.mode === 'structure') throw new CuError('INVALID_ARGS', 'region needs mode visual')
+      const { observation, image, others } = await this.#look(run, args.mode ?? 'auto', args.region)
       const body = this.#mustTracker().render(observation, args.query)
       return {
-        body: { ok: true, ...body, ...(others.length ? { otherWindows: others } : {}) },
+        body: {
+          ok: true,
+          ...body,
+          ...(args.region ? { image: REGION } : {}),
+          ...(others.length ? { otherWindows: others } : {}),
+        },
         ...(image ? { image } : {}),
       }
     })
   }
 
   act(args: ActArgs, signal?: AbortSignal): Promise<Reply> {
-    return this.#guard(async (run) => {
+    return this.#guard('act', async (run) => {
       if (this.#actedThisTurn) throw new CuError('ONE_ACTION_PER_TURN')
       this.#actedThisTurn = true
       if (!this.#takeLease()) throw new CuError('LEASE_LOST')
+      const before = this.#mustTracker().latest
       const outcome = await performAction(args, this.#actionContext(run, signal))
       this.#repeatRejected = false
       if (args.action === 'type' && outcome.delivery !== 'not_sent') this.#textPending = outcome.status !== 'VERIFIED'
-      const { after, error } = outcome
+      const { after } = outcome
+      const error = outcome.takenOver ? 'USER_TAKEOVER' : outcome.error
+      // 실패한 장면과 결과를 모르는 조작의 앞뒤는 나중에 확인할 수 있게 남긴다
+      if (outcome.status === 'FAILED' || outcome.status === 'UNKNOWN') {
+        this.#d.store.protectEvidence(
+          run.runId,
+          [before?.id, after?.id].filter((id) => id !== undefined),
+        )
+      }
       const unchanged = outcome.status === 'FAILED' && !error
       const scroll =
         unchanged && !outcome.interrupted && args.action === 'scroll'
@@ -274,10 +348,10 @@ export class Controller {
       this.#stuck = scroll
       // 보내기 전에 사용자가 취소한 것은 화면 문제가 아니다
       const cancelled = signal?.aborted && error === 'SESSION_UNAVAILABLE' && outcome.delivery === 'not_sent'
-      if (error && PAUSING.includes(error)) this.pause(cancelled ? 'user' : error)
+      if (error && PAUSING.includes(error)) this.pause(cancelled ? 'user' : await this.#pauseReason(error))
       return {
         body: {
-          ok: outcome.status === 'VERIFIED',
+          ok: outcome.status === 'VERIFIED' && !error,
           actionId: outcome.actionId,
           delivery: outcome.delivery,
           ...(error ? { error, next: NEXT[error] } : {}),
@@ -289,7 +363,7 @@ export class Controller {
   }
 
   wait(args: WaitArgs, signal?: AbortSignal): Promise<Reply> {
-    return this.#guard(async (run) => {
+    return this.#guard('wait', async (run) => {
       const { clock } = this.#d
       if (args.condition === 'element_visible' && !args.value)
         throw new CuError('INVALID_ARGS', 'element_visible needs value')
@@ -315,7 +389,7 @@ export class Controller {
   }
 
   note(args: NoteArgs): Promise<Reply> {
-    return this.#guard(async (run) => {
+    return this.#guard('note', async (run) => {
       const { store, clock } = this.#d
       const last = store.latestCheckpoint(run.runId)
       // 같은 메모를 또 저장하면 그 사이에 보낸 조작이 재개 안내에서 빠져 같은 입력이 두 번 갈 수 있다
@@ -333,12 +407,13 @@ export class Controller {
 
   /** 모델의 완료 선언만으로 끝내지 않는다. 완료 조건 입력(DEC-204)이 정해지기 전에는 항상 사용자가 확인한다. */
   finish(args: FinishArgs): Promise<Reply> {
-    return this.#guard(async (run) => {
+    return this.#guard('finish', async (run) => {
       const { store, ask } = this.#d
       if (store.unknownActions(run.runId).length > 0) throw new CuError('DELIVERY_UNKNOWN')
       this.#move('VERIFYING')
       try {
-        await this.#look(run, 'structure')
+        const { observation } = await this.#look(run, 'structure')
+        store.protectEvidence(run.runId, [...args.evidenceIds, observation.id])
       } catch (error) {
         this.#move('RUNNING')
         throw error
@@ -356,37 +431,75 @@ export class Controller {
     })
   }
 
-  async #guard(work: (run: Run) => Promise<{ body: object; image?: Reply['image'] }>): Promise<Reply> {
+  async #guard(
+    event: string,
+    work: (run: Run) => Promise<{ body: { ok: boolean }; image?: Reply['image'] }>,
+  ): Promise<Reply> {
+    const { clock, evidence } = this.#d
+    const from = clock.now()
+    const owner = this.run
+    const log = (code?: string) => {
+      if (owner) evidence.log(owner, { event, ms: clock.now() - from, ...(code ? { code } : {}) })
+    }
     try {
+      // 깨어난 직후에는 주기 검사보다 모델의 요청이 먼저 올 수 있다
+      if (this.#slept() && this.run?.state === 'RUNNING') this.pause('slept')
       const run = this.run
       if (!run || run.state !== 'RUNNING') throw new CuError('SESSION_UNAVAILABLE')
       if (this.#d.clock.now() >= run.deadlineAt) throw new CuError('BUDGET_EXCEEDED')
+      this.#storageFailed = false
       const { body, image } = await work(run)
       this.#invalid = 0
+      log('error' in body ? String(body.error) : undefined)
+      if (this.#storageFailed && this.isActive()) {
+        // 이미 보낸 조작의 결과는 그대로 알리고 멈춘다
+        this.pause('STORAGE_UNAVAILABLE')
+        const stop = { ok: false, error: 'STORAGE_UNAVAILABLE', next: NEXT.STORAGE_UNAVAILABLE }
+        return { text: JSON.stringify({ ...body, ...stop }) }
+      }
       return { text: JSON.stringify(body), ...(image ? { image } : {}) }
     } catch (error) {
       // 원인을 모르는 오류의 내용은 모델에 보내지 않는다
       const code = error instanceof CuError ? error.code : 'DRIVER_FAILED'
-      this.#onError(code)
+      log(code)
+      await this.#onError(code)
       const detail = error instanceof CuError && code === 'INVALID_ARGS' ? { detail: error.message } : {}
       return { text: JSON.stringify({ ok: false, delivery: 'not_sent', error: code, ...detail, next: NEXT[code] }) }
     }
   }
 
-  #onError(code: ErrorCode): void {
+  async #onError(code: ErrorCode): Promise<void> {
     const run = this.run
     if (!run || run.state !== 'RUNNING') return
     this.#d.store.addEvent(run.runId, 'tool_error', 'warn', { code }, this.#d.clock.now())
     if (code === 'INVALID_ARGS') this.recordInvalidCall()
     else if (code === 'BUDGET_EXCEEDED') this.#move('DEADLINE', 'budget')
-    else if (PAUSING.includes(code)) this.pause(code)
+    else if (PAUSING.includes(code)) this.pause(await this.#pauseReason(code))
     else if (code === 'NOT_SUPPORTED') {
       if (this.#repeatRejected) this.pause('repeated_action')
       this.#repeatRejected = true
     }
   }
 
-  async #look(run: Run, mode: 'auto' | 'structure' | 'visual') {
+  /** 화면을 쓸 수 없는 이유가 잠금이면 풀린 뒤 이어 갈지 물을 수 있게 구분한다 */
+  async #pauseReason(code: ErrorCode): Promise<string> {
+    if (code === 'LEASE_LOST' && this.#slept()) return 'slept'
+    if (code !== 'SESSION_UNAVAILABLE') return code
+    const caps = await this.#d.driver.capabilities({ deadlineMs: QUERY_MS }).catch(() => undefined)
+    return caps?.problem === 'locked' ? 'locked' : code
+  }
+
+  #slept(): boolean {
+    return this.#beatAt !== undefined && this.#d.clock.now() - this.#beatAt > SLEPT_MS
+  }
+
+  /** 답을 기다리는 사이에 사용자가 멈췄거나 끝냈으면 이유를 바꾸지 않는다 */
+  #pauseIfRunning(runId: string, reason: string): void {
+    const run = this.run
+    if (run?.runId === runId && run.state !== 'PAUSED' && !isEnded(run.state)) this.pause(reason)
+  }
+
+  async #look(run: Run, mode: 'auto' | 'structure' | 'visual', region?: readonly number[]) {
     const { driver, store, clock, config, hash } = this.#d
     const windows = await this.#query(() => driver.listWindows(run.targetId, { deadlineMs: QUERY_MS }))
     const window = pickWindow(windows, this.#mustTracker().latest?.window)
@@ -396,20 +509,31 @@ export class Controller {
     const usable = tree.nodes.some((n) => n.visible)
     let transform: ImageTransform | undefined
     let image: Reply['image']
-    if (mode === 'visual' || (mode === 'auto' && !usable)) {
+    let artifactId: string | undefined
+    const secure = tree.nodes.some((n) => n.secure && n.visible)
+    if (mode === 'visual' || region || (mode === 'auto' && !usable)) {
       // 암호 입력란이 보이면 캡처하지 않는다
-      if (tree.nodes.some((n) => n.secure && n.visible)) throw new CuError('POLICY_DENIED')
-      const capture = await driver.capture(window.id, { deadlineMs: QUERY_MS }).catch(() => undefined)
+      if (secure) throw new CuError('POLICY_DENIED')
+      const capture = await driver.capture(window.id, { deadlineMs: QUERY_MS }).catch((error: unknown) => {
+        if (error instanceof CuError && error.code === 'STORAGE_UNAVAILABLE') throw error
+        return undefined
+      })
       if (!capture || capture.windowId !== window.id) throw new CuError('CAPTURE_FAILED')
-      image = await this.#d.loadImage(capture, config.context.maxImageLongEdge)
+      // 모델에는 줄이거나 자른 이미지를 보내고 증거로는 원본을 남긴다
+      const saved = this.#d.evidence.saveImage(run, capture.path)
+      artifactId = saved.id
+      const whole = { x: 0, y: 0, width: capture.widthPx, height: capture.heightPx }
+      const cropPx = region ? cropTo(region, this.#seenPart(window.id, capture) ?? whole) : undefined
+      image = await this.#d.loadImage(saved.path, config.context.maxImageLongEdge, cropPx)
       if (!image) throw new CuError('CAPTURE_FAILED')
       transform = {
-        cropPx: { x: 0, y: 0, width: capture.widthPx, height: capture.heightPx },
+        cropPx: cropPx ?? whole,
         captureWidthPx: capture.widthPx,
         captureHeightPx: capture.heightPx,
         window: capture.windowBounds,
       }
-    }
+      this.#view = { windowId: window.id, transform }
+    } else if (!secure) artifactId = this.#saveTree(run, window, tree)
     const observation = this.#mustTracker().record(window, tree, transform)
     store.recordObservation({
       observationId: observation.id,
@@ -419,10 +543,31 @@ export class Controller {
       mode: image ? 'visual' : 'structure',
       contentHash: hash(observation.signature),
       complete: observation.complete,
+      ...(artifactId ? { artifactId } : {}),
       now: clock.now(),
     })
+    if (store.unknownActions(run.runId).length > 0) store.protectEvidence(run.runId, [observation.id])
     const others = windows.filter((w) => w.id !== window.id).map((w) => ({ id: w.id, title: w.title.slice(0, 80) }))
     return { observation, image, others }
+  }
+
+  /** 조작한 뒤의 관측은 저장하지 못해도 결과를 확인하는 데 써야 하므로 던지지 않는다. 도구가 끝날 때 멈춘다 */
+  #saveTree(run: Run, window: WindowInfo, tree: Tree): string | undefined {
+    const nodes = tree.nodes.map(({ ref: _, ...node }) => node)
+    const content = { window: { title: window.title, bounds: window.bounds }, ...tree, nodes }
+    try {
+      return this.#d.evidence.saveTree(run, JSON.stringify(content))
+    } catch {
+      this.#storageFailed = true
+      return undefined
+    }
+  }
+
+  /** 모델이 마지막으로 받은 이미지가 캡처의 어느 부분인지. 그 뒤 창이 바뀌었으면 없다 */
+  #seenPart(windowId: string, now: { widthPx: number; heightPx: number }): ImageTransform['cropPx'] | undefined {
+    const { transform } = this.#view?.windowId === windowId ? this.#view : {}
+    const same = transform?.captureWidthPx === now.widthPx && transform.captureHeightPx === now.heightPx
+    return same ? transform?.cropPx : undefined
   }
 
   /** 조회는 화면을 바꾸지 않으므로 다시 시도할 수 있다 */
@@ -461,6 +606,10 @@ export class Controller {
         return observation
       },
       ...(this.#d.onPoint ? { onPoint: this.#d.onPoint } : {}),
+      // 실제 마우스를 쓰지 않는 실행은 사용자가 PC를 함께 쓰는 것이 정상이다
+      ...(run.physicalInput && driver.pointer
+        ? { pointer: async () => driver.pointer?.({ deadlineMs: QUERY_MS }).catch(() => undefined) }
+        : {}),
     }
   }
 
@@ -501,6 +650,8 @@ export class Controller {
     this.#repeatRejected = false
     this.#actedThisTurn = false
     this.#stopReason = undefined
+    this.#view = undefined
+    this.#beatAt = undefined
   }
 
   #mustTracker(): ObservationTracker {

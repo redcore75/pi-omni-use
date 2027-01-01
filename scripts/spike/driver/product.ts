@@ -13,6 +13,7 @@ import { pngSize } from '../../../src/adapters/png.ts'
 import { Controller } from '../../../src/core/controller.ts'
 import type { ActionRequest } from '../../../src/core/ports.ts'
 import { loadConfig } from '../../../src/schemas/config.ts'
+import { EvidenceFiles } from '../../../src/store/evidence.ts'
 import { SqliteStore } from '../../../src/store/sqlite.ts'
 import { BUNDLE_ID, LAYOUT, POWERSHELL, TrialWindow } from './window.ts'
 
@@ -64,10 +65,8 @@ async function start(physicalInput = false) {
       asked++
       return true
     },
-    loadImage: async (capture) => {
-      rmSync(capture.path, { force: true })
-      return { data: '', mimeType: 'image/png' }
-    },
+    evidence: new EvidenceFiles(store, config.storage, () => Date.now()),
+    loadImage: async () => ({ data: '', mimeType: 'image/png' }),
     onState: () => {},
     onWindow: async (id) => indicator?.show(id),
     onPoint: async (at) => indicator?.point(at),

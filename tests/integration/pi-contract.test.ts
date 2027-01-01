@@ -13,6 +13,9 @@ const idle: RunHooks = {
   restrictsTools: () => false,
   reserveContinuation: async () => ({ allowed: false }),
   recordSettled: async () => {},
+  modelFailed: () => true,
+  modelRetried: () => {},
+  modelAnswered: () => {},
 }
 
 async function start(t: TestContext, options: Parameters<typeof startPi>[0]): Promise<PiHarness> {
@@ -108,6 +111,7 @@ test('목표가 남으면 한 번만 이어 가고 한 번만 최종 정지한�
     ],
     extension: withTools(
       {
+        ...idle,
         restrictsTools: () => true,
         reserveContinuation: async () =>
           ++asked === 1 ? { allowed: true, instruction: '남은 단계: 저장' } : { allowed: false },
@@ -131,6 +135,7 @@ test('T11 사용자가 중단하면 이어 가기를 묻지 않고 aborted로 �
     responses: [fauxAssistantMessage('긴 답변 '.repeat(200)), fauxAssistantMessage('호출되면 안 됨')],
     extension: withTools(
       {
+        ...idle,
         restrictsTools: () => true,
         reserveContinuation: async () => {
           asked++

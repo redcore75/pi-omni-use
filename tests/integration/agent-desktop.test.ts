@@ -150,12 +150,46 @@ test('실제 입력을 허용한 실행에서만 --headed를 쓴다', async (t) 
   )
 })
 
+test('T31 macOS는 보내기 직전에 잠금을 묻고, 잠겼으면 보내지 않는다', async (t) => {
+  const status = (state: string) => ({ ok: true, data: { session: { state } } })
+  const reply = { '*': sent('delivered_verified') }
+  const [free, held, broken] = [
+    setup(t, { ...reply, status: status('active') }, 'darwin'),
+    setup(t, { ...reply, status: status('screen_locked') }, 'darwin'),
+    setup(t, { ...reply, status: 'crash' }, 'darwin'),
+  ]
+  const results = await Promise.all([free.act(click), held.act(click), broken.act(click)])
+  assert.deepEqual(
+    results.map((r) => [r.delivery, r.errorCode]),
+    [
+      ['verified', undefined],
+      ['not_sent', 'SESSION_UNAVAILABLE'],
+      ['verified', undefined],
+    ],
+  )
+  assert.deepEqual(
+    held.calls().map((c) => c.args),
+    [['status']],
+  )
+})
+
+test('T31 Linux는 잠겼다고 할 때만 막는다', async (t) => {
+  const reply = { '*': sent('delivered_verified') }
+  const acts = (['locked', 'unknown', 'unlocked'] as const).map((lock) =>
+    setup(t, reply, 'linux', {}, [], lock).act(click),
+  )
+  assert.deepEqual(
+    (await Promise.all(acts)).map((r) => r.delivery),
+    ['not_sent', 'verified', 'verified'],
+  )
+})
+
 test('중립 키 표기를 OS에 맞게 바꾼다', async (t) => {
   const reply = { '*': sent('delivered_verified') }
   const key: ActionRequest = { kind: 'key', keys: 'primary+shift+z' }
   const [mac, win] = [setup(t, reply, 'darwin'), setup(t, reply)]
   await Promise.all([mac.act(key), win.act(key)])
-  assert.equal(mac.calls()[0]?.args[1], 'cmd+shift+z')
+  assert.equal(mac.calls().at(-1)?.args[1], 'cmd+shift+z')
   assert.equal(win.calls()[0]?.args[1], 'ctrl+shift+z')
 })
 
@@ -367,7 +401,7 @@ test('Windows의 화면 제어 입력은 입력란을 활성화한 뒤 한 번�
     )
     const { delivery, errorCode } = await s.act(type, physical, ms)
     const names = s.calls().map((c) => c.args.find((a) => !a.startsWith('--')))
-    return { delivery, errorCode, names }
+    return { delivery, errorCode, names: names.filter((name) => name !== 'status') }
   }
   const [good, background, mac, refused, lost, slow, rejected, unknown] = await Promise.all([
     run({}, 'win32', true),

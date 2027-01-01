@@ -24,7 +24,8 @@ export function assemble(pi: ExtensionAPI, overrides: Overrides, version = VERSI
   }
 
   registerTools(pi, {
-    cu_observe: (args, { ctx }) => session.call(ctx, (c) => c.observe(args)),
+    cu_observe: (args, { ctx }) =>
+      session.call(ctx, (c) => c.observe(session.config ? normalizeBox(args, ctx.model, session.config) : args)),
     cu_act: (args, { ctx, signal }) =>
       session.call(ctx, (c) => c.act(session.config ? normalizeBox(args, ctx.model, session.config) : args, signal)),
     cu_wait: (args, { ctx, signal }) => session.call(ctx, (c) => c.wait(args, signal)),
@@ -37,6 +38,9 @@ export function assemble(pi: ExtensionAPI, overrides: Overrides, version = VERSI
   wireEvents(pi, {
     restrictsTools: () => session.restrictsTools(),
     reserveContinuation: async () => (await session.controller?.reserveContinuation()) ?? { allowed: false },
+    modelFailed: () => session.controller?.modelFailed() ?? true,
+    modelRetried: () => session.controller?.modelRetried(),
+    modelAnswered: () => session.controller?.modelAnswered(),
     recordSettled: async (aborted) => {
       await session.controller?.recordSettled(aborted)
       session.settled()
@@ -55,6 +59,7 @@ export function assemble(pi: ExtensionAPI, overrides: Overrides, version = VERSI
   pi.on('session_start', (_event, ctx) => {
     if (!session.hasState()) return
     session.store().recover(Date.now())
+    session.cleanUp(ctx)
     const open = session.store().openRuns()
     const paused = open.filter((run) => run.state === 'PAUSED')
     // 자동으로 이어 가지 않고 알리기만 한다

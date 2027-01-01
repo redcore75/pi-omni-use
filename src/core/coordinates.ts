@@ -12,16 +12,20 @@ export interface ImageTransform {
 
 export type Box = readonly number[]
 
-/** 0~1000 정규화 box의 중심을 창 왼쪽 위 기준 좌표로 바꾼다. 단위는 창 bounds와 같다. */
-export function boxCenterToWindowPoint(box: Box, view: ImageTransform): Point {
+function checked(box: Box, name: string): [number, number, number, number] {
   const [x1, y1, x2, y2] = box
   if (box.length !== 4 || x1 === undefined || y1 === undefined || x2 === undefined || y2 === undefined) {
-    throw new CuError('INVALID_ARGS', 'box is [x1, y1, x2, y2]')
+    throw new CuError('INVALID_ARGS', `${name} is [x1, y1, x2, y2]`)
   }
   // 순서를 추측해 고치면 엉뚱한 곳을 누를 수 있다
   if (x1 > x2 || y1 > y2 || box.some((v) => v < 0 || v > 1000))
-    throw new CuError('INVALID_ARGS', 'box needs x1 <= x2, y1 <= y2 and values from 0 to 1000')
+    throw new CuError('INVALID_ARGS', `${name} needs x1 <= x2, y1 <= y2 and values from 0 to 1000`)
+  return [x1, y1, x2, y2]
+}
 
+/** 0~1000 정규화 box의 중심을 창 왼쪽 위 기준 좌표로 바꾼다. 단위는 창 bounds와 같다. */
+export function boxCenterToWindowPoint(box: Box, view: ImageTransform): Point {
+  const [x1, y1, x2, y2] = checked(box, 'box')
   const { cropPx, window } = view
   const xPx = cropPx.x + ((x1 + x2) / 2000) * cropPx.width
   const yPx = cropPx.y + ((y1 + y2) / 2000) * cropPx.height
@@ -31,6 +35,20 @@ export function boxCenterToWindowPoint(box: Box, view: ImageTransform): Point {
   }
   assertInside(point, window)
   return point
+}
+
+/** 이보다 작게 자른 이미지는 모델이 읽을 수 없다 */
+const MIN_CROP_PX = 16
+
+/** 모델이 본 이미지에서 고른 영역을 원본 캡처의 픽셀로 바꾼다. 이미 자른 이미지에서 고르면 그 안에서 다시 자른다 */
+export function cropTo(region: Box, seen: ImageTransform['cropPx']): ImageTransform['cropPx'] {
+  const [x1, y1, x2, y2] = checked(region, 'region')
+  const x = seen.x + Math.floor((x1 / 1000) * seen.width)
+  const y = seen.y + Math.floor((y1 / 1000) * seen.height)
+  const width = seen.x + Math.ceil((x2 / 1000) * seen.width) - x
+  const height = seen.y + Math.ceil((y2 / 1000) * seen.height) - y
+  if (width < MIN_CROP_PX || height < MIN_CROP_PX) throw new CuError('INVALID_ARGS', 'region is too small')
+  return { x, y, width, height }
 }
 
 /** 화면 기준 사각형의 중심을 창 기준 좌표로 바꾼다 */

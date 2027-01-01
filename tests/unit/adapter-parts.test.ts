@@ -40,6 +40,7 @@ test('S8 모델이 이 장비 밖에 있으면 주소를 알린다', () => {
 test('좌표 순서 프로필은 설정에 적은 모델에만 적용한다', () => {
   const config = loadConfig({ model: { profiles: { 'local/any-vlm': { boxOrder: 'yxyx' } } } })
   assert.deepEqual(normalizeBox({ box: [1, 2, 3, 4] }, model(), config).box, [2, 1, 4, 3])
+  assert.deepEqual(normalizeBox({ region: [1, 2, 3, 4] }, model(), config).region, [2, 1, 4, 3])
   assert.deepEqual(normalizeBox({ box: [1, 2, 3, 4] }, model({ id: 'x' }), config).box, [1, 2, 3, 4])
 })
 

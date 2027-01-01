@@ -20,7 +20,7 @@ export const ObserveParams = Type.Object({
       description: 'Return only elements whose role, label or value contains this exact text. Not a question.',
     }),
   ),
-  region: Type.Optional(Box('Not supported yet.')),
+  region: Type.Optional(Box(`Zoom in on this part to read small text. Returns an image. ${BOX}`)),
 })
 
 export const ActParams = Type.Object({
