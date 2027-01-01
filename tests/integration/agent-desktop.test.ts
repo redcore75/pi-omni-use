@@ -383,7 +383,7 @@ test('Windows의 화면 제어 입력은 입력란을 활성화한 뒤 한 번�
   assert.deepEqual(unknown, { delivery: 'uncertain', errorCode: undefined, names: ['focus-window', 'focus', 'type'] })
 })
 
-test('macOS와 X11에서 목록이 스크롤을 거부하면 감싼 스크롤 영역으로 한 번만 보낸다', async (t) => {
+test('목록이나 막대가 스크롤을 거부하면 감싼 스크롤 영역으로 한 번만 보낸다', async (t) => {
   const bounds = { x: 0, y: 0, width: 50, height: 500 }
   const list = { role: 'table', name: '목록', ref_id: 'list', bounds }
   const area = (id: string, ...children: object[]) => ({ role: 'scrollarea', ref_id: id, children })
@@ -428,8 +428,11 @@ test('macOS와 X11에서 목록이 스크롤을 거부하면 감싼 스크롤 �
   // 같은 요소가 둘이면 어느 영역인지 알 수 없다
   const twins = await run('darwin', refused, area('a', list), area('b', list))
   assert.deepEqual([twins.result.errorCode, twins.to], ['NOT_SUPPORTED', ['list']])
-  const win = await run('win32', refused, ...nested)
-  assert.deepEqual([win.result.errorCode, win.to], ['NOT_SUPPORTED', ['list']])
+  // Windows 탐색기의 막대는 목록 안에 있다
+  const win = await run('win32', refused, scrolls('table', bar))
+  assert.deepEqual([win.result.delivery, win.to], ['unverified', ['list', 'table']])
+  const unsureWin = await run('win32', failed('ACTION_NOT_SUPPORTED', 'delivery_uncertain'), scrolls('table', bar))
+  assert.deepEqual([unsureWin.result.delivery, unsureWin.to], ['uncertain', ['list']])
 })
 
 test('releaseAll은 버튼을 떼지 못하면 성공으로 답하지 않는다', async () => {

@@ -400,7 +400,7 @@ export class AgentDesktopDriver implements DesktopDriver {
   }
 
   /**
-   * macOS와 X11의 목록은 스크롤을 거부한다. macOS는 감싼 스크롤 영역이 -i 조회에 나오지 않는다(드라이버 매핑 G15).
+   * 목록이나 행, 스크롤 막대는 스크롤을 거부할 수 있다. Windows 탐색기는 막대가 거부한다(G27). macOS는 감싼 스크롤 영역이 -i 조회에 나오지 않는다(드라이버 매핑 G15).
    * 보내지 않은 것이 확실할 때만 전체 구조에서 상위 영역을 찾아 그쪽으로 보낸다.
    */
   async #scroll(
@@ -416,7 +416,7 @@ export class AgentDesktopDriver implements DesktopDriver {
       this.#action(['scroll', to, '--direction', direction, '--amount', String(amount)], { ...options, deadlineMs })
     const first = await send(ref, options.deadlineMs)
     const refused = first.delivery === 'not_sent' && /^(NOT_SUPPORTED|AMBIGUOUS_TARGET)$/.test(first.errorCode ?? '')
-    if (this.#o.platform === 'win32' || !refused) return first
+    if (!refused) return first
     const area = await this.#scrollArea(windowId, ref, left()).catch(() => undefined)
     if (!area || left() < MIN_SCROLL_MS) return first
     return { ...(await send(area, left())), elapsedMs: Math.round(performance.now() - from) }
