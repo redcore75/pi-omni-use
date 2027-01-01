@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import type { ExtensionAPI } from '@earendil-works/pi-coding-agent'
-import { AT_END, NO_CHANGE, NOT_MOVED } from '../../src/core/controller.ts'
+import { AT_END, INTERRUPTED, NO_CHANGE, NOT_MOVED } from '../../src/core/controller.ts'
 import { NEXT } from '../../src/core/errors.ts'
 import { SAME_ELEMENTS } from '../../src/core/observation.ts'
 import { KEYS } from '../../src/core/policy.ts'
@@ -25,6 +25,7 @@ test('모델이 읽는 문구는 영어다(DEC-207)', () => {
     NO_CHANGE,
     NOT_MOVED,
     AT_END,
+    INTERRUPTED,
     startMessage('goal', 'app'),
     resumeMessage('{}'),
   ]

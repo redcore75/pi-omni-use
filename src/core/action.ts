@@ -45,6 +45,8 @@ export interface ActionOutcome {
   delivery: 'not_sent' | 'verified' | 'unverified' | 'uncertain'
   error?: ErrorCode
   after?: Observation
+  /** 보내는 순간 마우스가 움직이거나 다른 창이 끼어들었다고 드라이버가 답했다 */
+  interrupted?: boolean
 }
 
 /**
@@ -141,7 +143,9 @@ export async function performAction(args: ActArgs, ctx: ActionContext): Promise<
     })
     return { actionId, status, delivery: result.delivery, ...(error ? { error } : {}), ...(after ? { after } : {}) }
   }
-  if (result.delivery === 'uncertain') {
+  // 스크롤은 늦게 먹어도 해가 없다. 드라이버가 방해받았다고 답했으면 막아 두지 않고 새 화면으로 결과를 정한다
+  const interrupted = args.action === 'scroll' && result.errorCode === 'TARGET_NOT_READY'
+  if (result.delivery === 'uncertain' && !interrupted) {
     // 드래그가 도중에 끊기면 버튼이 눌린 채 남을 수 있다. 떼지 못했으면 실행을 멈춘다
     const released =
       args.action !== 'drag' ||
@@ -167,7 +171,8 @@ export async function performAction(args: ActArgs, ctx: ActionContext): Promise<
     }
   }
   if (!after) return settle('EXECUTED', 'UNKNOWN', 'DELIVERY_UNKNOWN')
-  return settle('EXECUTED', 'FAILED', typed ? 'TEXT_MISMATCH' : undefined, after)
+  const failed = settle('EXECUTED', 'FAILED', typed ? 'TEXT_MISMATCH' : undefined, after)
+  return interrupted ? { ...failed, interrupted } : failed
 }
 
 function checkArgs(args: ActArgs): void {

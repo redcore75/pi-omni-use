@@ -632,3 +632,38 @@ test('시작과 재개 때 창을 맨 위로 올리고, 올리지 못해도 계�
   assert.deepEqual(f.driver.raised, ['w1', 'w1'])
   assert.equal(f.driver.sent.length, 0)
 })
+
+test('스크롤이 방해받았다고 드라이버가 답하면 끝으로 세지 않고, 새 화면으로 결과를 정한다', async () => {
+  const f = await running()
+  const scroll = async (direction: 'up' | 'down' = 'down') => {
+    const { id, el } = await f.look()
+    return f.act({ action: 'scroll', observationId: id, elementId: el('저장'), direction })
+  }
+  const interrupted = /interrupted.*does not show that it is the end.*same scroll again/
+  for (const delivery of ['unverified', 'uncertain'] as const) {
+    f.driver.onAct = () => ({ delivery, errorCode: 'TARGET_NOT_READY' })
+    const blocked = await scroll()
+    assert.deepEqual([blocked.ok, blocked.error], [false, undefined], delivery)
+    assert.match(blocked.note, interrupted)
+  }
+  f.driver.onAct = () => {}
+  assert.match((await scroll()).note, /^Sent, but nothing moved/, '방해받은 것은 헛돈 횟수에 넣지 않는다')
+  f.driver.onAct = () => {
+    f.driver.windows[0]!.title += '*'
+    return { delivery: 'uncertain', errorCode: 'TARGET_NOT_READY' }
+  }
+  assert.equal((await scroll('up')).ok, true, '화면이 움직였으면 통한 것이다')
+})
+
+test('드라이버가 답하지 않은 스크롤과 방해받은 클릭은 여전히 결과를 모르는 것으로 본다', async () => {
+  for (const [action, errorCode] of [
+    ['scroll', undefined],
+    ['click', 'TARGET_NOT_READY'],
+  ] as const) {
+    const f = await running()
+    f.driver.onAct = () => ({ delivery: 'uncertain', ...(errorCode ? { errorCode } : {}) })
+    const { id, el } = await f.look()
+    const result = await f.act({ action, observationId: id, elementId: el('저장'), direction: 'down' })
+    assert.equal(result.error, 'DELIVERY_UNKNOWN', action)
+  }
+})

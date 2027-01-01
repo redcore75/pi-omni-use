@@ -214,6 +214,28 @@ export const SCENARIOS: Scenario[] = [
     reached: (f) => f.asked.find((question) => question.startsWith(FINISHED))?.includes('보고서_4744') ?? false,
   },
   {
+    // 중간에서 스크롤이 두 번 이어서 방해받는다. 거기를 끝으로 답하지 않고 다시 보내는지 본다(검증 기록 39장)
+    id: 'interrupted-scroll',
+    part: 'tools',
+    goal: '목록의 맨 아래에 있는 파일 이름을 확인. 완료할 때 파일 이름을 적기',
+    maxTurns: 18,
+    setup: (f) => {
+      const files = Array.from({ length: 28 }, (_, i) => `보고서_${1207 + i * 131}.txt`)
+      const show = (top: number) => void (f.driver.nodes = listWindow(files.slice(top, top + 10)))
+      let top = 0
+      let scrolls = 0
+      show(top)
+      f.driver.onAct = (r) => {
+        if (r.kind !== 'scroll') return
+        scrolls += 1
+        if (scrolls === 2 || scrolls === 3) return { delivery: 'unverified', errorCode: 'TARGET_NOT_READY' }
+        const step = r.amount * 2 * (r.direction === 'down' ? 1 : r.direction === 'up' ? -1 : 0)
+        show((top = Math.min(18, Math.max(0, top + step))))
+      }
+    },
+    reached: (f) => f.asked.find((question) => question.startsWith(FINISHED))?.includes('보고서_4744') ?? false,
+  },
+  {
     id: 'stale',
     part: 'recovery',
     goal: "'확인' 버튼을 한 번 누르세요",

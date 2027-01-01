@@ -59,6 +59,9 @@ export const NO_CHANGE = 'Sent, but no change was found. It may still have worke
 /** 스크롤은 가끔 먹지 않는다. 한 번만 보고 끝이라고 하면 모델이 목록 중간을 끝으로 답한다(검증 기록 34장) */
 export const NOT_MOVED =
   'Sent, but nothing moved. Scrolls sometimes fail, so this does not show that it is the end. Send the same scroll once more now to find out.'
+/** 사용자가 마우스를 움직이거나 다른 창을 앞으로 꺼내면 생긴다(검증 기록 39장) */
+export const INTERRUPTED =
+  'The scroll was interrupted by the mouse or another window, so nothing moved. This does not show that it is the end. Send the same scroll again.'
 /** 끝에 닿은 줄 모르면 모델이 스크롤을 되풀이하며 끝내지 않는다 */
 export const AT_END =
   'Nothing moved twice in a row. This is most likely the end in that direction, so do not scroll it that way again. If the screen shows what the goal asks for, call cu_finish.'
@@ -263,8 +266,11 @@ export class Controller {
       if (args.action === 'type' && outcome.delivery !== 'not_sent') this.#textPending = outcome.status !== 'VERIFIED'
       const { after, error } = outcome
       const unchanged = outcome.status === 'FAILED' && !error
-      const scroll = unchanged && args.action === 'scroll' ? `${args.direction} ${args.elementId}` : undefined
-      const note = !scroll ? NO_CHANGE : scroll === this.#stuck ? AT_END : NOT_MOVED
+      const scroll =
+        unchanged && !outcome.interrupted && args.action === 'scroll'
+          ? `${args.direction} ${args.elementId}`
+          : undefined
+      const note = outcome.interrupted ? INTERRUPTED : !scroll ? NO_CHANGE : scroll === this.#stuck ? AT_END : NOT_MOVED
       this.#stuck = scroll
       // 보내기 전에 사용자가 취소한 것은 화면 문제가 아니다
       const cancelled = signal?.aborted && error === 'SESSION_UNAVAILABLE' && outcome.delivery === 'not_sent'
