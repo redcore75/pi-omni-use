@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import type { Element } from '../../src/core/context/delta-snapshot.ts'
+import { ContextMetrics } from '../../src/core/context/context-metrics.ts'
 import { type Limits, ObservationTracker, refind, SAME_ELEMENTS } from '../../src/core/observation.ts'
 import type { TreeNode } from '../../src/core/ports.ts'
 import { button, MockDriver } from '../fixtures/mock-driver.ts'
@@ -184,4 +185,17 @@ test('행 안의 칸이 행과 함께 바뀌어도 마지막 행까지 보낸다
   const scrolled = await observe()
   const rows = (scrolled.elements as Element[]).filter((e) => e.role === 'option')
   assert.deepEqual([rows.length, rows.at(-1)?.label, scrolled.truncated], [31, '보고서_2030.txt', true])
+})
+
+test('컨텍스트 사용량은 실행마다 따로 센다', () => {
+  const metrics = new ContextMetrics()
+  metrics.answered('a', 100)
+  metrics.answered('a', 300)
+  metrics.pruned('a', [{ hadImage: true }, { hadImage: false }])
+  metrics.compacted('a')
+  assert.deepEqual(metrics.of('a'), {
+    ...{ requests: 2, inputTokens: 400, peakInputTokens: 300 },
+    ...{ pruned: 2, prunedImages: 1, compactions: 1 },
+  })
+  assert.equal(metrics.of('b').requests, 0)
 })

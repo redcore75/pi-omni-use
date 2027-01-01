@@ -48,6 +48,8 @@ export type TrialCommand =
   | 'limit'
   | 'late'
   | 'shrink'
+  /** 메뉴, 모달, 그림. window.py에만 있다 */
+  | 'extras'
   | 'swap-same'
   | 'swap-other'
   | 'minimize'

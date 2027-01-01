@@ -6,7 +6,7 @@ import { pointerMac, releaseMouse } from './macos/input.ts'
 import { coveredMac } from './macos/windows.ts'
 import { Indicator } from './windows/indicator.ts'
 import { windowsSession } from './windows/session.ts'
-import { pidsOfClass, pointerX11, releaseMouseX11 } from './x11/client.ts'
+import { pidAtX11, pidsOfClass, pointerX11, releaseMouseX11 } from './x11/client.ts'
 import { X11Indicator } from './x11/indicator.ts'
 import { loginLock } from './x11/session.ts'
 
@@ -14,13 +14,14 @@ import { loginLock } from './x11/session.ts'
 export function osExtras(
   platform: NodeJS.Platform,
   env: NodeJS.ProcessEnv,
-): Pick<DriverOptions, 'releaseMouse' | 'pidsOfClass' | 'screenLock' | 'covered' | 'pointer'> {
+): Pick<DriverOptions, 'releaseMouse' | 'pidsOfClass' | 'screenLock' | 'covered' | 'pointer' | 'pidAt'> {
   if (platform === 'darwin') return { releaseMouse, covered: coveredMac, pointer: pointerMac }
   if (platform === 'linux') {
     return {
       releaseMouse: (deadlineMs) => releaseMouseX11(env, deadlineMs),
       pidsOfClass: (wmClass, deadlineMs) => pidsOfClass(env, wmClass, deadlineMs),
       pointer: (deadlineMs) => pointerX11(env, deadlineMs),
+      pidAt: (at, deadlineMs) => pidAtX11(env, at, deadlineMs),
       screenLock: loginLock(env),
     }
   }

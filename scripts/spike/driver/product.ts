@@ -1,9 +1,9 @@
 /**
- * 모델 없이 제품의 controller를 실제 드라이버와 시험 창에 연결해 시나리오(T02, T03, T14, T27, T28)를 확인한다. Windows와 macOS 전용.
- * 실행: node scripts/spike/driver/product.ts
+ * 모델 없이 제품의 controller를 실제 드라이버와 시험 창에 연결해 시나리오(T02, T03, T14, T27, T28)를 확인한다.
+ * 실행: npm run test:e2e. Linux는 npm run test:e2e:x11로 컨테이너에서만 실행한다
  */
 import { createHash, randomUUID } from 'node:crypto'
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
@@ -15,11 +15,14 @@ import type { ActionRequest } from '../../../src/core/ports.ts'
 import { loadConfig } from '../../../src/schemas/config.ts'
 import { EvidenceFiles } from '../../../src/store/evidence.ts'
 import { SqliteStore } from '../../../src/store/sqlite.ts'
-import { BUNDLE_ID, LAYOUT, POWERSHELL, TrialWindow } from './window.ts'
+import { BUNDLE_ID, LAYOUT, POWERSHELL, TrialWindow, WM_CLASS } from './window.ts'
 
 const MAC = process.platform === 'darwin'
-if (!MAC && process.platform !== 'win32') throw new Error('Windows와 macOS에서만 실행합니다.')
+const LINUX = process.platform === 'linux'
+if (LINUX && !existsSync('/.dockerenv')) throw new Error('Linux에서는 npm run test:e2e:x11로 실행하세요.')
 
+/** window.py가 띄우는 모달의 제목 */
+const DIALOG = '확인 창'
 const dir = realpathSync(mkdtempSync(join(tmpdir(), 'omni-product-')))
 /** 이름의 일부를 주면 그 시험만 한다 */
 const only = process.argv[2]
@@ -28,7 +31,7 @@ const openWindow = (name: string) => {
   return new TrialWindow(join(dir, name))
 }
 let bench = openWindow('w1')
-const app = { windows: { path: POWERSHELL }, macos: { bundleId: BUNDLE_ID } }
+const app = { windows: { path: POWERSHELL }, macos: { bundleId: BUNDLE_ID }, x11: { wmClass: WM_CLASS } }
 const config = loadConfig({ targets: [{ id: 'app', kind: 'desktop', app }] })
 const real = new AgentDesktopDriver({
   command: bundledDriver(),
@@ -42,7 +45,8 @@ const real = new AgentDesktopDriver({
 })
 // 사용자의 PowerShell 창을 건드리지 않도록 시험 창만 돌려준다
 const listAll = real.listWindows.bind(real)
-real.listWindows = async (id, options) => (await listAll(id, options)).filter((w) => w.title === LAYOUT.title)
+real.listWindows = async (id, options) =>
+  (await listAll(id, options)).filter((w) => [LAYOUT.title, DIALOG].includes(w.title))
 const indicator = osIndicator(process.platform, () => {})
 const store = new SqliteStore(join(dir, 'state.db'))
 const outputs: string[] = []
@@ -215,13 +219,18 @@ try {
     await bench.command('shrink')
     const v = await look()
     const a = await act({ action: 'click', observationId: v.id, elementId: v.el('놓기') })
-    return { 오류: a.error, 전달: [a.delivery, 'not_sent'], 누른수: [await clicks(), 0] }
+    return {
+      보임: !v.el('놓기').startsWith('없음'),
+      오류: a.error,
+      전달: [a.delivery, 'not_sent'],
+      누른수: [await clicks(), 0],
+    }
   })
   await check('T14 허용하지 않은 조작', false, async ({ look, act }) => {
     const v = await look()
     // Windows는 암호란의 이름을 빼고 답한다(G10)
     const field = v.seen.elements.find(
-      (e: { role: string; label: string }) => e.role === 'textfield' && e.label === (MAC ? '암호' : ''),
+      (e: { role: string; label: string }) => e.role === 'textfield' && e.label === (MAC || LINUX ? '암호' : ''),
     )
     const secure = await act({ action: 'type', observationId: v.id, elementId: field?.id ?? '없음', text: 'x' })
     const other = await act({ action: 'open_app', appId: 'notepad' })
@@ -244,6 +253,43 @@ try {
       암호가모델에감: [outputs.join().includes(LAYOUT.password), false],
     }
   })
+  if (LINUX) {
+    await check('메뉴와 모달', false, async ({ look, act }) => {
+      await bench.command('extras')
+      const press = async (label: string) => {
+        const v = await look()
+        return act({ action: 'click', observationId: v.id, elementId: v.el(label) })
+      }
+      const menu = await press('메뉴')
+      const item = await press('메뉴 항목')
+      await press('대화 상자')
+      const dialog = await press('확인했음')
+      const { clicks: counted } = await bench.state()
+      return {
+        메뉴: menu.error ?? menu.ok,
+        항목: item.error ?? item.ok,
+        모달: dialog.error ?? dialog.ok,
+        항목누름: [counted.menu ?? 0, 1],
+        모달누름: [counted.dialog ?? 0, 1],
+      }
+    })
+    await check('접근성 정보가 없는 그림', true, async ({ controller, act }) => {
+      await bench.command('extras')
+      const { client } = await bench.state()
+      const window = (await real.listWindows('app', { deadlineMs: 10_000 }))[0]!.bounds
+      controller.newTurn()
+      const seen = JSON.parse((await controller.observe({ targetId: 'app', mode: 'visual' })).text)
+      // 모델 대신 그린 자리를 알려 준다
+      const x = ((client.x - window.x + 690) / window.width) * 1000
+      const y = ((client.y - window.y + 455) / window.height) * 1000
+      const box = [x - 20, y - 15, x + 20, y + 15].map(Math.round) as [number, number, number, number]
+      const a = await act({ action: 'click', observationId: seen.observationId, box })
+      return {
+        결과: a.error ? `${a.error} ${a.detail ?? ''} ${seen.error ?? ''}` : a.delivery,
+        누른수: [(await bench.state()).clicks.canvas ?? 0, 1],
+      }
+    })
+  }
   await check('T28 관측 100회', false, async ({ look }) => {
     const full = await look()
     let bytes = full.bytes

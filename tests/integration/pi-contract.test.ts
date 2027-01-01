@@ -16,6 +16,8 @@ const idle: RunHooks = {
   modelFailed: () => true,
   modelRetried: () => {},
   modelAnswered: () => {},
+  modelAsked: () => {},
+  modelDone: () => {},
 }
 
 async function start(t: TestContext, options: Parameters<typeof startPi>[0]): Promise<PiHarness> {

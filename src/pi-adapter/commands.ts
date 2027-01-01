@@ -1,15 +1,19 @@
 import { type ExtensionAPI, type ExtensionCommandContext, VERSION } from '@earendil-works/pi-coding-agent'
 import { DRIVER_VERSION } from '../adapters/drivers/agent-desktop.ts'
+import { currentOs } from '../adapters/os-version.ts'
 import { type AppCheck, checkApp, diagnose, formatChecks } from '../cli/doctor.ts'
 import { DEFAULTS, type TargetConfig } from '../schemas/config.ts'
 import { freeBytes, makePrivate } from '../store/paths.ts'
 import { unsupportedPiReason } from './compat.ts'
-import { modelProblem, remoteHost } from './model.ts'
-import { backTitle, pauseNotice } from './notices.ts'
+import { modelProblem, profileOf, remoteHost } from './model.ts'
+import { testModel } from './model-test.ts'
+import { backTitle, pauseNotice, usageLine } from './notices.ts'
 import { startMessage } from './prompts.ts'
 import { report } from './report.ts'
 import { resumeRun } from './resume.ts'
 import type { Session } from './session.ts'
+
+const DONE_WHEN = '완료 조건(선택): 끝났을 때 창에 새로 보여야 할 글자'
 
 const asError = (error: unknown) => (error instanceof Error ? error : new Error(String(error)))
 
@@ -25,7 +29,7 @@ async function attempt<T>(work: () => T | Promise<T>): Promise<T | Error> {
 export function registerDoctor(pi: ExtensionAPI, session: Session): void {
   pi.registerCommand('cu-doctor', {
     description: 'Computer Use 실행 환경 검사',
-    handler: async (_args, ctx) => {
+    handler: async (args, ctx) => {
       const config = await attempt(() => session.loadConfig(ctx))
       const usable = config instanceof Error ? DEFAULTS : config
       const driver = session.agentDesktop(usable)
@@ -35,6 +39,7 @@ export function registerDoctor(pi: ExtensionAPI, session: Session): void {
         for (const { id } of usable.targets) apps.push(await checkApp(driver, id, 5_000))
       const checks = diagnose({
         piProblem: unsupportedPiReason(VERSION),
+        os: currentOs(),
         modelProblem: modelProblem(ctx.model),
         config: config instanceof Error ? config : { targets: config.targets.length },
         driver: await attempt(async () => {
@@ -44,12 +49,19 @@ export function registerDoctor(pi: ExtensionAPI, session: Session): void {
         }),
         session: screen,
         apps,
+        awake: await session.checkAwake(),
         storage: await attempt(() => {
           const path = makePrivate(usable.storage.dataDir ?? session.appDir)
           return { path, freeBytes: freeBytes(path), minFreeBytes: usable.storage.minFreeBytes }
         }),
       })
-      ctx.ui.notify(formatChecks(checks), checks.every((c) => c.ok) ? 'info' : 'warning')
+      const wantsModel = args.trim() === 'model'
+      if (wantsModel && !modelProblem(ctx.model)) {
+        const order = profileOf(ctx.model, usable)?.boxOrder
+        checks.push(...((await testModel(ctx, order)) ?? []))
+      }
+      const hint = wantsModel ? '' : '\n모델의 도구 호출, 좌표, 컨텍스트까지 시험하려면 /cu-doctor model'
+      ctx.ui.notify(formatChecks(checks) + hint, checks.every((c) => c.ok) ? 'info' : 'warning')
     },
   })
 }
@@ -74,14 +86,17 @@ export function registerCommands(pi: ExtensionAPI, session: Session): void {
   command('cu-target', '조작할 앱 등록', async (_args, ctx) => {
     const id = await ctx.ui.input('앱을 부를 이름(영문 소문자, 숫자, -)', 'text-editor')
     if (!id) return
+    let launch: string | undefined
     const [label, make]: [string, (value: string) => TargetConfig['app']] =
       process.platform === 'win32'
         ? ['실행 파일의 절대 경로', (path) => ({ windows: { path } })]
         : process.platform === 'darwin'
           ? ['앱의 bundle ID', (bundleId) => ({ macos: { bundleId } })]
-          : ['창의 WM_CLASS', (wmClass) => ({ x11: { wmClass } })]
+          : ['창의 WM_CLASS', (wmClass) => ({ x11: { wmClass, ...(launch ? { launch } : {}) } })]
     const value = await ctx.ui.input(label)
     if (!value) return
+    if (process.platform === 'linux')
+      launch = (await ctx.ui.input('앱을 열 때 쓸 실행 이름. WM_CLASS와 같으면 비우세요'))?.trim()
     const text = `${id}: ${value}\n이 앱의 화면을 읽고 조작할 수 있게 됩니다.`
     if (!(await ctx.ui.confirm('이 앱을 등록할까요?', text))) return
     session.addTarget({ id, kind: 'desktop', app: make(value) })
@@ -108,18 +123,26 @@ export function registerCommands(pi: ExtensionAPI, session: Session): void {
       session.awakeNotice(config),
     ].join('\n')
     if (!(await ctx.ui.confirm('Computer Use를 시작할까요?', summary))) return
+    const doneWhen = (await ctx.ui.input(DONE_WHEN, '비우면 끝날 때 확인을 요청합니다'))?.trim().slice(0, 200)
     const physicalInput = await ctx.ui.confirm(
       '실제 마우스와 키보드 사용도 허용할까요?',
       '허용하면 실행 중에 창이 앞으로 나오고 마우스가 움직일 수 있습니다. 거부하면 드래그와 더블클릭을 쓸 수 없습니다.',
     )
     if (!(await session.holdAwake(ctx, config))) return
+    let used: string | undefined
     try {
-      await controller.start({ goal, targetId, physicalInput, configHash, dataRoot, environment: 'local' })
+      const input = { goal, targetId, physicalInput, configHash, dataRoot, environment: 'local' as const }
+      used = (await controller.start({ ...input, ...(doneWhen ? { doneWhen } : {}) })).doneWhen
     } catch (error) {
       await session.releaseAwake()
       throw error
     }
-    pi.sendUserMessage(startMessage(goal, targetId))
+    if (doneWhen && !used)
+      ctx.ui.notify(
+        `"${doneWhen}"은(는) 이미 창에 보여 완료 조건으로 쓰지 않습니다. 끝날 때 확인을 요청합니다.`,
+        'warning',
+      )
+    pi.sendUserMessage(startMessage(goal, targetId, used))
   })
 
   command('cu-status', '현재 실행 상태', async (_args, ctx) => {
@@ -134,6 +157,7 @@ export function registerCommands(pi: ExtensionAPI, session: Session): void {
         `${run.runId}: ${run.state}${reason}`,
         `  목표: ${run.goal}`,
         `  조작 ${run.actionCount}/${run.maxActions}, 남은 시간 ${left}분`,
+        ...(run === active ? [`  ${usageLine(session.metrics.of(run.runId))}`] : []),
         `  끝낸 단계: ${point?.doneSteps.at(-1) ?? '없음'}, 다음: ${point?.nextStep || '없음'}`,
         ...(notice ? [`  ${notice}`] : []),
       ].join('\n')

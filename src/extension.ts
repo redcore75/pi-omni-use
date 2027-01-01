@@ -1,4 +1,5 @@
 import { type ExtensionAPI, VERSION } from '@earendil-works/pi-coding-agent'
+import { selectPrunes } from './core/context/context-pruner.ts'
 import { heldNotice } from './pi-adapter/notices.ts'
 import { registerCommands, registerDoctor } from './pi-adapter/commands.ts'
 import { unsupportedPiReason } from './pi-adapter/compat.ts'
@@ -35,12 +36,15 @@ export function assemble(pi: ExtensionAPI, overrides: Overrides, version = VERSI
   registerCommands(pi, session)
 
   const isActive = () => session.isActive()
+  const runId = () => session.controller?.run?.runId
   wireEvents(pi, {
     restrictsTools: () => session.restrictsTools(),
     reserveContinuation: async () => (await session.controller?.reserveContinuation()) ?? { allowed: false },
     modelFailed: () => session.controller?.modelFailed() ?? true,
     modelRetried: () => session.controller?.modelRetried(),
     modelAnswered: () => session.controller?.modelAnswered(),
+    modelAsked: () => session.controller?.modelAsked(),
+    modelDone: () => session.controller?.modelDone(),
     recordSettled: async (aborted) => {
       await session.controller?.recordSettled(aborted)
       session.settled()
@@ -48,12 +52,18 @@ export function assemble(pi: ExtensionAPI, overrides: Overrides, version = VERSI
   })
   wireContext(pi, {
     isActive,
+    selectPrunes: overrides.selectPrunes ?? selectPrunes,
+    answered: (inputTokens) => session.metrics.answered(runId(), inputTokens),
+    pruned: (results) => session.metrics.pruned(runId(), results),
     maxImages: () => session.config?.context.maxImages ?? 1,
     forgetBase: () => session.controller?.forgetBase(),
     setTight: (tight) => session.controller?.setTight(tight),
     summary: () => session.controller?.summary(),
     compactStarted: () => session.controller?.compactStarted(),
-    compactEnded: (ok, reason) => session.controller?.compactEnded(ok, reason),
+    compactEnded: (ok, reason) => {
+      if (ok && isActive()) session.metrics.compacted(runId())
+      session.controller?.compactEnded(ok, reason)
+    },
   })
 
   pi.on('session_start', (_event, ctx) => {

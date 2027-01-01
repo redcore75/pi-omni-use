@@ -4,7 +4,7 @@ import { once } from 'node:events'
 import { existsSync } from 'node:fs'
 import { test } from 'node:test'
 import { setTimeout as sleep } from 'node:timers/promises'
-import { pidsOfClass, pointerX11, releaseMouseX11 } from '../../src/adapters/x11/client.ts'
+import { pidAtX11, pidsOfClass, pointerX11, releaseMouseX11 } from '../../src/adapters/x11/client.ts'
 import { X11Indicator } from '../../src/adapters/x11/indicator.ts'
 import { suspendScreenSaver } from '../../src/adapters/x11/session.ts'
 
@@ -51,6 +51,18 @@ test('X11에 없는 WM_CLASS는 빈 결과이고, 인증 값이 없으면 실패
   const env = { DISPLAY: process.env.DISPLAY, XAUTHORITY: '/nonexistent' }
   await assert.rejects(pidsOfClass(env, 'no-such-app', 3000))
   assert.equal(await releaseMouseX11(env, 3000), false)
+})
+
+test('X11에서 어느 지점의 입력을 받을 창의 프로세스를 읽는다', { skip }, async (t) => {
+  const child = spawn('/usr/bin/python3', ['-c', WINDOW], { stdio: ['pipe', 'pipe', 'ignore'] })
+  t.after(() => child.kill())
+  await once(child.stdout, 'data')
+  const at = (x: number, y: number) => pidAtX11(process.env, { x, y }, 3000)
+  assert.equal(await at(350, 300), child.pid)
+  assert.notEqual(await at(5, 700), child.pid)
+  child.stdin.write('hide\n')
+  await sleep(500)
+  assert.notEqual(await at(350, 300), child.pid)
 })
 
 /** 표준 입력의 명령으로 옮기고 숨기는 초록 창. 첫 줄에 창 번호를 적는다 */

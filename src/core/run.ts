@@ -36,6 +36,8 @@ export const isEnded = (state: RunState): boolean => TRANSITIONS[state].length =
 export interface Run {
   runId: string
   goal: string
+  /** 완료 조건. 끝났을 때 창에 보여야 할 글자다 */
+  doneWhen?: string
   state: RunState
   stateReason: string | null
   targetId: string
@@ -57,6 +59,7 @@ export type NewRun = Pick<
   Run,
   | 'runId'
   | 'goal'
+  | 'doneWhen'
   | 'targetId'
   | 'configHash'
   | 'environment'

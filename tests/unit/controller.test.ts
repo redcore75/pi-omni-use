@@ -724,3 +724,60 @@ test('방해받은 스크롤은 같은 조작을 되풀이한 횟수에 넣지 �
   for (const r of results.slice(0, 10)) assert.match(r.note, /interrupted/)
   assert.equal(results[10].error, 'NOT_SUPPORTED')
 })
+
+test('완료 조건이 세 번 어긋나면 조건이 잘못됐을 수 있어 사용자에게 묻는다', async () => {
+  const f = fixture({ answers: [true] })
+  await f.controller.start({
+    goal: '저장',
+    doneWhen: '없는 글자',
+    targetId: 'app',
+    physicalInput: false,
+    configHash: 'h',
+    dataRoot: 'x',
+    environment: 'local',
+  })
+  const finish = async () => JSON.parse((await f.controller.finish({ reason: '끝', evidenceIds: [] })).text)
+  assert.equal((await finish()).ok, false)
+  assert.equal((await finish()).ok, false)
+  assert.equal(f.asked.length, 0)
+  assert.equal((await finish()).ok, true)
+  assert.match(f.asked[0] ?? '', /"없는 글자"은\(는\) 창에서 찾지 못했습니다/)
+})
+
+test('완료 조건은 암호 입력란의 값으로 확인하지 않는다', async () => {
+  const f = fixture()
+  const input = { goal: '저장', doneWhen: '비밀1', targetId: 'app', physicalInput: false }
+  await f.controller.start({ ...input, configHash: 'h', dataRoot: 'x', environment: 'local' })
+  Object.assign(f.driver.field('본문'), { value: '비밀1', secure: true })
+  assert.equal(JSON.parse((await f.controller.finish({ reason: '끝', evidenceIds: [] })).text).ok, false)
+  Object.assign(f.driver.field('본문'), { secure: false })
+  assert.equal(JSON.parse((await f.controller.finish({ reason: '끝', evidenceIds: [] })).text).verifiedBy, 'code')
+  assert.equal(f.controller.run?.state, 'COMPLETED')
+})
+
+test('같은 요청이 같은 오류로 되풀이되면 횟수를 알린다', async () => {
+  const f = fixture()
+  await f.start()
+  const { id } = await f.look()
+  const miss = () => {
+    f.controller.newTurn()
+    return f.act({ action: 'click', observationId: id, elementId: 'e99' })
+  }
+  assert.equal((await miss()).repeated, undefined)
+  assert.match((await miss()).repeated, /^2 times/)
+})
+
+test('캡처가 잇따라 실패하면 멈추고, 한 번이라도 되면 다시 센다', async () => {
+  const f = fixture()
+  await f.start()
+  const see = async () => JSON.parse((await f.controller.observe({ targetId: 'app', mode: 'visual' })).text)
+  f.driver.captureResult = new Error('실패')
+  for (let i = 0; i < 4; i++) assert.equal((await see()).error, 'CAPTURE_FAILED')
+  f.driver.captureResult = {}
+  assert.equal((await see()).ok, true)
+  f.driver.captureResult = new Error('실패')
+  for (let i = 0; i < 4; i++) await see()
+  assert.equal(f.controller.run?.state, 'RUNNING')
+  await see()
+  assert.deepEqual([f.controller.run?.state, f.controller.run?.stateReason], ['PAUSED', 'CAPTURE_FAILED'])
+})

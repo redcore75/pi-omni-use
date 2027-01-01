@@ -16,6 +16,8 @@ const isSecure = (node: Json) => /secure|password/i.test([str(node.role), ...sta
 
 const isHidden = (node: Json) => statesOf(node).some((state) => state === 'offscreen' || state === 'hidden')
 
+const isFolded = (node: Json) => isObject(node.bounds) && node.bounds.height === 0
+
 export function rectOf(value: unknown, unit: Rect['unit']): Rect | undefined {
   if (!isObject(value)) return undefined
   const { x, y, width, height } = value
@@ -23,8 +25,21 @@ export function rectOf(value: unknown, unit: Rect['unit']): Rect | undefined {
   return { x: Number(x), y: Number(y), width: Number(width), height: Number(height), unit }
 }
 
-/** 이름이 있으면 안의 칸보다 먼저 알릴 목록의 행 */
-const isRow = (node: Json) => /^(option|listitem|row|treeitem)$/.test(str(node.role)) && str(node.name).trim() !== ''
+const ROW = /^(option|listitem|row|treeitem)$/
+
+/** 이름도 값도 없는 행은 안의 글자로 구분한다(드라이버 매핑 G18). 조작할 수 있는 칸의 글자는 따로 알린다 */
+function rowText(node: Json): string {
+  if (!ROW.test(str(node.role)) || str(node.name).trim() || str(node.value).trim()) return ''
+  const inner = (child: Json): string[] => {
+    if (isSecure(child) || isHidden(child) || str(child.ref_id)) return []
+    const own = child.role === 'statictext' && !isFolded(child) ? [clean(str(child.name) || str(child.value))] : []
+    return [...own, ...childrenOf(child).flatMap(inner)]
+  }
+  return childrenOf(node).flatMap(inner).filter(Boolean).join(' ')
+}
+
+/** 아이콘 글꼴과 줄바꿈을 뺀다 */
+const clean = (text: string) => text.replace(/[\p{Co}\s]+/gu, ' ').trim()
 
 /** 조작할 수 있는 요소. seen은 참조에서 드라이버의 원래 값을 찾는 표다 */
 export function nodesIn(tree: Json, unit: Rect['unit']): { nodes: TreeNode[]; seen: Map<string, Json> } {
@@ -32,14 +47,16 @@ export function nodesIn(tree: Json, unit: Rect['unit']): { nodes: TreeNode[]; se
   const seen = new Map<string, Json>()
   const visit = (node: Json, inRow: boolean) => {
     const ref = str(node.ref_id)
-    const row = isRow(node)
+    const name = rowText(node) || str(node.name)
+    // 이름이 있으면 안의 칸보다 먼저 알린다
+    const row = ROW.test(str(node.role)) && name.trim() !== ''
     const bounds = rectOf(node.bounds, unit)
     if (ref) {
       seen.set(ref, node)
       nodes.push({
         ref,
         role: str(node.role),
-        name: str(node.name),
+        name,
         enabled: !statesOf(node).includes('disabled'),
         visible: !isHidden(node),
         ...(str(node.native_id) ? { nativeId: str(node.native_id) } : {}),
@@ -96,9 +113,9 @@ export function markUndrawn(node: Json, outside = false): void {
 /** 버튼 안의 글자처럼 이름 있는 요소에 든 것과 아이콘 글꼴은 뺀다 */
 export function textsIn(node: Json): string[] {
   if (isSecure(node)) return []
-  if (str(node.ref_id) && str(node.name)) return []
-  const empty = isObject(node.bounds) && node.bounds.height === 0
-  const text = (str(node.name) || str(node.value)).replace(/[\p{Co}\s]+/gu, ' ').trim()
-  const own = !str(node.ref_id) && node.role === 'statictext' && !isHidden(node) && !empty && text ? [text] : []
+  if (str(node.ref_id) && (str(node.name) || rowText(node))) return []
+  const text = clean(str(node.name) || str(node.value))
+  const own =
+    !str(node.ref_id) && node.role === 'statictext' && !isHidden(node) && !isFolded(node) && text ? [text] : []
   return [...own, ...childrenOf(node).flatMap(textsIn)]
 }

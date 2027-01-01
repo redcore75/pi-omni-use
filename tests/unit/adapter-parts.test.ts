@@ -3,10 +3,12 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSyn
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
-import { nodesIn } from '../../src/adapters/drivers/agent-desktop-tree.ts'
+import { nodesIn, textsIn } from '../../src/adapters/drivers/agent-desktop-tree.ts'
+import { osVersion } from '../../src/adapters/os-version.ts'
 import { pngSize } from '../../src/adapters/png.ts'
 import { isSensitiveApp } from '../../src/adapters/sensitive-apps.ts'
 import { checkApp, diagnose, type DoctorInput, formatChecks } from '../../src/cli/doctor.ts'
+import { type Ask, checkModel, RED_BOX } from '../../src/cli/model-check.ts'
 import { type ResultEntry, selectPrunes } from '../../src/core/context/context-pruner.ts'
 import { pressure } from '../../src/core/context/token-budget.ts'
 import { CuError } from '../../src/core/errors.ts'
@@ -119,11 +121,13 @@ test('A-5 doctor는 실패 원인을 항목별로 구분하고 조치를 알려 
   const session = { sessionReady: true, actions: {} as never, canDetectUserInput: false, canReleaseHeldInput: false }
   const good: DoctorInput = {
     piProblem: undefined,
+    os: { name: 'Windows', state: 'ok' },
     modelProblem: undefined,
     config: { targets: 1 },
     driver: { version: '1', expected: '1' },
     session,
-    apps: [{ id: 'a', state: 'ok' }],
+    apps: [{ id: 'a', state: 'ok', scale: 100 }],
+    awake: { ok: true, detail: '쓸 수 있음' },
     storage: { path: 'x', freeBytes: 2, minFreeBytes: 1 },
   }
   const failing = (more: Partial<DoctorInput>) =>
@@ -132,6 +136,8 @@ test('A-5 doctor는 실패 원인을 항목별로 구분하고 조치를 알려 
       .map((c) => c.name)
   assert.deepEqual(failing({}), [])
   assert.deepEqual(failing({ piProblem: '버전' }), ['Pi'])
+  assert.deepEqual(failing({ os: { name: 'x', state: 'old' } }), ['OS'])
+  assert.deepEqual(failing({ os: { name: 'x', state: 'untested' } }), [])
   assert.deepEqual(failing({ modelProblem: '이미지' }), ['모델'])
   assert.deepEqual(failing({ config: { targets: 0 } }), ['설정'])
   assert.deepEqual(failing({ driver: new Error('막힘') }), ['드라이버', '화면'])
@@ -152,6 +158,9 @@ test('T07 doctor는 등록한 앱의 창을 읽어 권한 문제를 구분하고
   const driver = new MockDriver()
   const state = async () => (await checkApp(driver, 'app', 1000)).state
   assert.equal(await state(), 'ok')
+  assert.equal((await checkApp(driver, 'app', 1000)).scale, 200)
+  driver.captureResult = new Error('권한 없음')
+  assert.equal(await state(), 'no_capture')
   driver.getTree = async () => Promise.reject(new CuError('ACCESS_DENIED'))
   assert.equal(await state(), 'denied')
   driver.getTree = async () => Promise.reject(new CuError('DRIVER_FAILED'))
@@ -159,6 +168,64 @@ test('T07 doctor는 등록한 앱의 창을 읽어 권한 문제를 구분하고
   driver.windows = []
   assert.equal(await state(), 'closed')
   assert.equal(driver.sent.length, 0)
+})
+
+test('OS 버전은 지원 최소 버전과 비교하고 목록에 없는 배포판은 시험하지 않은 것으로 알린다', () => {
+  const state = (...args: Parameters<typeof osVersion>) => osVersion(...args).state
+  assert.equal(state('win32', '10.0.17763'), 'ok')
+  assert.equal(state('win32', '10.0.17134'), 'old')
+  assert.equal(state('darwin', '22.1.0'), 'ok')
+  assert.equal(state('darwin', '21.6.0'), 'old')
+  const ubuntu = (version: string) => `PRETTY_NAME="Ubuntu ${version}"\nID=ubuntu\nVERSION_ID="${version}"\n`
+  assert.equal(state('linux', '6.8', ubuntu('24.04')), 'ok')
+  assert.equal(state('linux', '5.15', ubuntu('22.04')), 'old')
+  assert.equal(state('linux', '6.1', 'ID=debian\n'), 'untested')
+  assert.equal(state('linux', '6.1', ''), 'untested')
+})
+
+test('모델 시험은 도구 호출, 오류 복구, 좌표 순서, 컨텍스트 잘림을 구분한다', async () => {
+  /** 글자 네 개를 1토큰으로 세고 limit까지만 읽는 모의 모델 */
+  const model =
+    (limit: number, box: number[], recovers = true): Ask =>
+    async ({ text, image, error }) => {
+      const inputTokens = Math.min(limit, Math.ceil(text.length / 4))
+      if (error) return { text: '', call: { args: { elementId: recovers ? 'e9' : 'e7' } }, inputTokens }
+      if (image) return { text: '', call: { args: { box } }, inputTokens }
+      if (text.startsWith('Call')) return { text: '', call: { args: { elementId: 'e7' } }, inputTokens }
+      return { text: text.slice(-limit * 4).match(/heron-\d+/)?.[0] ?? 'ok', inputTokens }
+    }
+  const bad = async (ask: Ask, order?: 'xyxy' | 'yxyx') =>
+    (await checkModel(ask, order)).filter((c) => !c.ok).map((c) => c.name)
+  const [x1, y1, x2, y2] = RED_BOX
+  assert.deepEqual(await bad(model(40_000, [x1, y1, x2, y2])), [])
+  assert.deepEqual(await bad(model(40_000, [y1, x1, y2, x2])), ['모델 이미지와 좌표'])
+  assert.deepEqual(await bad(model(40_000, [y1, x1, y2, x2]), 'yxyx'), [])
+  assert.deepEqual(await bad(model(8_000, [x1, y1, x2, y2])), ['모델 컨텍스트'])
+  assert.deepEqual(await bad(model(40_000, [x1, y1, x2, y2], false)), ['모델 오류 복구'])
+  assert.deepEqual(await bad(async () => Promise.reject(new Error('연결 끊김'))), ['모델 도구 호출'])
+})
+
+test('이름도 값도 없는 행은 안의 글자로 구분하고 암호 칸의 글자는 쓰지 않는다', () => {
+  const label = (name: string) => ({ role: 'statictext', name })
+  const tree = {
+    role: 'window',
+    children: [
+      { ref_id: 'a', role: 'row', children: [label('보고서.txt'), { role: 'group', children: [label('어제')] }] },
+      { ref_id: 'b', role: 'row', name: '이름', children: [label('다른 글자')] },
+      { ref_id: 'c', role: 'row', children: [{ ref_id: 'd', role: 'button', name: '열기' }] },
+    ],
+  }
+  const { nodes } = nodesIn(tree, 'pixel')
+  assert.deepEqual(
+    nodes.map((n) => [n.ref, n.name]),
+    [
+      ['a', '보고서.txt 어제'],
+      ['b', '이름'],
+      ['c', ''],
+      ['d', '열기'],
+    ],
+  )
+  assert.deepEqual(textsIn(tree), [], '이름으로 알린 글자를 따로 또 알리지 않는다')
 })
 
 test('이름 있는 행 안의 칸만 행 안에 있다고 표시한다', () => {

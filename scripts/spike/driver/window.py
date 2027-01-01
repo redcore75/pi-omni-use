@@ -28,8 +28,9 @@ items = {i["id"]: i for i in layout["items"]}
 GLib.set_prgname(APP_NAME)
 Gdk.set_program_class(APP_NAME)
 widgets = {}
-S = {"tick": 0, "command": 0, "clicks": {}, "keys": [], "drops": 0, "doubleClicks": 0, "coverClicks": 0}
+S = {"tick": 0, "command": 0, "clicks": {}, "keys": [], "drops": 0, "doubleClicks": 0, "coverClicks": 0, "late": False}
 cover = None
+extras = []
 
 CSS = b"""
 button, entry { padding: 0; min-height: 0; min-width: 0; }
@@ -46,6 +47,9 @@ def named(widget, text):
 
 def on_click(_button, key):
     S["clicks"][key] = S["clicks"].get(key, 0) + 1
+    if key == "save" and S["late"]:
+        S["late"] = False
+        GLib.timeout_add(1000, lambda: swap(items["saveAs"]["text"]))
     if key == "slow":
         time.sleep(4)
 
@@ -180,11 +184,75 @@ def show_cover():
     cover.show_all()
 
 
+def resize(height):
+    """내용은 그대로 두고 창의 높이만 바꾼다"""
+    viewport.set_size_request(layout["width"], height)
+    window.resize(layout["width"], height)
+
+
+def remove_extras():
+    while extras:
+        extras.pop().destroy()
+    if not hidden:
+        widgets["password"].show()
+
+
+def draw_canvas(widget, context):
+    """접근성 트리에 나타나지 않는 버튼을 그린다"""
+    context.set_source_rgb(0.1, 0.4, 0.9)
+    context.rectangle(20, 20, 120, 50)
+    context.fill()
+
+
+def on_canvas_press(_widget, event):
+    if 20 <= event.x <= 140 and 20 <= event.y <= 70:
+        on_click(None, "canvas")
+
+
+def open_dialog(*_):
+    dialog = Gtk.Dialog(title="확인 창", transient_for=window, modal=True)
+    extras.append(dialog)
+    accept = make_button("dialog", "확인했음")
+    accept.connect("clicked", lambda *_: dialog.hide())
+    dialog.get_content_area().add(accept)
+    dialog.show_all()
+
+
+def show_extras():
+    """메뉴, 모달, 접근성 정보가 없는 그림. 기본 배치를 바꾸지 않도록 부를 때만 만든다"""
+    # 암호 입력란이 보이면 제품이 화면을 캡처하지 않는다
+    widgets["password"].hide()
+    menu = Gtk.Menu()
+    entry = Gtk.MenuItem(label="메뉴 항목")
+    entry.connect("activate", on_click, "menu")
+    menu.add(entry)
+    menu.show_all()
+    opener = named(Gtk.MenuButton(label="메뉴", popup=menu), "메뉴")
+    dialog = named(Gtk.Button(label="대화 상자"), "대화 상자")
+    dialog.connect("clicked", open_dialog)
+    canvas = Gtk.DrawingArea()
+    canvas.add_events(Gdk.EventMask.BUTTON_PRESS_MASK)
+    canvas.connect("draw", draw_canvas)
+    canvas.connect("button-press-event", on_canvas_press)
+    for widget, (x, y, width, height) in (
+        (opener, (610, 350, 110, 40)),
+        (dialog, (740, 350, 110, 40)),
+        (canvas, (610, 410, 160, 90)),
+    ):
+        widget.set_size_request(width, height)
+        fixed.put(widget, x, y)
+        extras.append(widget)
+        widget.show()
+
+
 def reset():
     remove_cover()
     window.deiconify()
     swap(items["swap"]["text"])
-    S.update(clicks={}, keys=[], drops=0, doubleClicks=0, coverClicks=0)
+    remove_extras()
+    resize(layout["height"])
+    S.update(clicks={}, keys=[], drops=0, doubleClicks=0, coverClicks=0, late=False)
+    widgets["name"].set_max_length(0)
     widgets["name"].set_text("")
     body.get_buffer().set_text("")
     trial_list.unselect_all()
@@ -198,6 +266,17 @@ def run_command(name):
         swap(items["swap"]["text"])
     elif name == "swap-other":
         swap(items["saveAs"]["text"])
+    elif name == "duplicate":
+        swap(items["save"]["text"])
+    elif name == "limit":
+        widgets["name"].set_max_length(3)
+    elif name == "late":
+        S["late"] = True
+    elif name == "shrink":
+        # 놓기 버튼의 중간에서 자른다
+        resize(490)
+    elif name == "extras":
+        show_extras()
     elif name == "minimize":
         window.iconify()
     elif name == "cover":
@@ -287,7 +366,11 @@ window.connect("destroy", lambda *_: Gtk.main_quit())
 window.connect("key-press-event", on_key)
 fixed = Gtk.Fixed()
 fixed.set_size_request(layout["width"], layout["height"])
-window.add(fixed)
+# 창을 줄이면 아래가 잘리도록 스크롤 막대가 없는 영역에 넣는다
+viewport = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.EXTERNAL, vscrollbar_policy=Gtk.PolicyType.EXTERNAL)
+viewport.set_size_request(layout["width"], layout["height"])
+viewport.add(fixed)
+window.add(viewport)
 
 for item in layout["items"]:
     kind, text = item["kind"], item["text"]

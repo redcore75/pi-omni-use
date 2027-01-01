@@ -46,6 +46,7 @@ async function setup(
     config?: object
     heartbeatMs?: number
     select?: (title: string, options: string[]) => string | undefined
+    doneWhen?: string
   } = {},
 ) {
   const appDir = more.appDir ?? mkdtempSync(join(tmpdir(), 'omni 앱 '))
@@ -88,6 +89,7 @@ async function setup(
         return more.confirm?.(title) ?? !title.includes('마우스')
       },
       select: async (title, options) => (more.select ? more.select(title, options) : options[0]),
+      input: async () => more.doneWhen,
       notify: (message) => void notes.push(message),
       setStatus: () => {},
     },
@@ -129,6 +131,64 @@ test('/cu-start부터 관측, 조작, 사용자 확인까지 실제 Pi에서 끝
   ])
   assert.equal(f.faux.state.callCount, 4)
   assert.deepEqual(f.session.getActiveToolNames(), before)
+})
+
+test('완료 조건이 창에 보이면 묻지 않고 끝내고 보이지 않으면 이어 가게 한다', async (t) => {
+  let told = ''
+  let early = ''
+  const f = await setup(
+    t,
+    [
+      (context) => {
+        told = JSON.stringify(context.messages)
+        return observe()
+      },
+      finish(),
+      (context) => {
+        early = JSON.stringify(context.messages.at(-1))
+        return (press('저장') as (c: typeof context) => ReturnType<typeof observe>)(context)
+      },
+      finish(),
+      fauxAssistantMessage('끝'),
+    ],
+    { doneWhen: '메모*' },
+  )
+  f.driver.onAct = () => void (f.driver.windows[0]!.title += '*')
+  await f.command('/cu-start 메모를 저장')
+  assert.match(told, /only when the window shows this text[^]*메모\*/)
+  assert.match(early, /does not show/)
+  assert.equal(f.cu.controller?.run?.state, 'COMPLETED')
+  assert.equal(f.driver.sent.length, 1)
+  assert.ok(!f.asked.includes('작업이 끝났나요?'))
+})
+
+test('이미 보이는 글자는 완료 조건으로 쓰지 않고 사용자에게 알린다', async (t) => {
+  const f = await setup(t, [observe(), finish(), fauxAssistantMessage('끝')], { doneWhen: '메모' })
+  await f.command('/cu-start 메모를 저장')
+  assert.match(f.notes.join(), /이미 창에 보여 완료 조건으로 쓰지 않습니다/)
+  assert.ok(f.asked.includes('작업이 끝났나요?'))
+})
+
+test('모델의 답이 제한 시간 안에 끝나지 않으면 요청을 중단하고 실행을 멈춘다', async (t) => {
+  const f = await setup(
+    t,
+    [async () => new Promise((resolve) => setTimeout(() => resolve(fauxAssistantMessage('늦은 답')), 1500))],
+    { heartbeatMs: 20 },
+  )
+  const now = Date.now
+  t.after(() => void (Date.now = now))
+  const settled = f.command('/cu-start 메모를 저장')
+  while (f.faux.state.callCount === 0) await new Promise((resolve) => setTimeout(resolve, 5))
+  // 실제로 기다리지 않는다. 한 번에 크게 건너뛰면 절전으로 보므로 나눠서 옮긴다
+  for (let ahead = 25_000; ahead <= 625_000; ahead += 25_000) {
+    Date.now = () => now() + ahead
+    await new Promise((resolve) => setTimeout(resolve, 40))
+  }
+  await settled
+  const run = f.cu.controller?.run
+  assert.deepEqual([run?.state, run?.stateReason], ['PAUSED', 'model_timeout'])
+  assert.equal(f.notes.filter((n) => n.includes('초째 끝나지 않았습니다')).length, 1)
+  assert.equal(f.notes.filter((n) => n.includes('모델의 답이 너무 오래 끝나지 않아')).length, 1)
 })
 
 test('T07 앱을 읽을 권한이 없으면 조작 없이 멈추고 이유를 사용자에게 알린다', async (t) => {

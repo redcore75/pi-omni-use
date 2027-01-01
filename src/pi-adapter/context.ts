@@ -1,9 +1,13 @@
 import type { ExtensionAPI } from '@earendil-works/pi-coding-agent'
-import { type ResultEntry, selectPrunes } from '../core/context/context-pruner.ts'
+import type { Prune, ResultEntry, selectPrunes } from '../core/context/context-pruner.ts'
 import { pressure } from '../core/context/token-budget.ts'
 
 export interface ContextHooks {
   isActive(): boolean
+  /** 오래된 결과 중 요약으로 바꿀 것을 고른다 */
+  selectPrunes: typeof selectPrunes
+  answered(inputTokens: number): void
+  pruned(results: readonly Prune[]): void
   maxImages(): number
   forgetBase(): void
   setTight(tight: boolean): void
@@ -15,6 +19,11 @@ export interface ContextHooks {
 export function wireContext(pi: ExtensionAPI, run: ContextHooks): void {
   let restore = false
 
+  pi.on('message_end', ({ message }) => {
+    if (!run.isActive() || message.role !== 'assistant') return
+    const { input, cacheRead, cacheWrite } = message.usage
+    run.answered(input + cacheRead + cacheWrite)
+  })
   pi.on('turn_end', (event, ctx) => {
     if (!run.isActive()) return
     const results: ResultEntry[] = event.context.contextEntries.flatMap(({ sourceEntry, messages }) =>
@@ -26,8 +35,9 @@ export function wireContext(pi: ExtensionAPI, run: ContextHooks): void {
     )
     const level = pressure(ctx.getContextUsage()?.percent)
     run.setTight(level === 'tight')
-    const prunes = selectPrunes(results, level, run.maxImages())
+    const prunes = run.selectPrunes(results, level, run.maxImages())
     if (prunes.length === 0) return
+    run.pruned(prunes)
     if (prunes.some((p) => p.dropsObservation)) run.forgetBase()
     return {
       entries: [

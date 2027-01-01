@@ -12,6 +12,10 @@ export interface RunHooks {
   modelFailed(): boolean
   modelRetried(): void
   modelAnswered(): void
+  /** 모델에 요청을 보낸다 */
+  modelAsked(): void
+  /** 모델의 답이 끝났거나 중단됐다 */
+  modelDone(): void
 }
 
 export function wireEvents(pi: ExtensionAPI, run: RunHooks): void {
@@ -39,12 +43,15 @@ export function wireEvents(pi: ExtensionAPI, run: RunHooks): void {
 
   // 다시 요청하는 것은 Pi의 자동 재시도에 맡긴다. 여기서도 요청하면 한 장애에 요청이 몇 배로 늘어난다
   pi.on('agent_end', (event, ctx) => {
+    run.modelDone()
     const last = event.messages.findLast((message) => message.role === 'assistant')
     if (last?.stopReason === 'error' && !run.modelFailed()) ctx.abort()
   })
   pi.on('agent_start', () => run.modelRetried())
+  pi.on('turn_start', () => run.modelAsked())
   pi.on('message_end', (event) => {
     const { message } = event
+    if (message.role === 'assistant') run.modelDone()
     if (message.role === 'assistant' && message.stopReason !== 'error' && message.stopReason !== 'aborted')
       run.modelAnswered()
   })

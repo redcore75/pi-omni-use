@@ -79,7 +79,7 @@ export class SqliteStore implements RunStore {
         physical_input, deadline_at, max_actions, created_at, updated_at)
        VALUES (?, ?, 'RUNNING', ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       run.runId,
-      JSON.stringify({ text: run.goal }),
+      JSON.stringify({ text: run.goal, doneWhen: run.doneWhen }),
       run.targetId,
       run.configHash,
       run.environment,
@@ -541,9 +541,11 @@ const toArtifact = (row: Row): Artifact => ({
 })
 
 function toRun(row: Row): Run {
+  const goal = JSON.parse(text(row.goal_json)) as { text: string; doneWhen?: string }
   return {
     runId: text(row.run_id),
-    goal: (JSON.parse(text(row.goal_json)) as { text: string }).text,
+    goal: goal.text,
+    ...(goal.doneWhen ? { doneWhen: goal.doneWhen } : {}),
     state: text(row.state) as RunState,
     stateReason: row.state_reason === null ? null : text(row.state_reason),
     targetId: text(row.target_id),

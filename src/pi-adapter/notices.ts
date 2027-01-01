@@ -1,4 +1,5 @@
 import { accessHelp } from '../cli/doctor.ts'
+import type { ContextTotals } from '../core/context/context-metrics.ts'
 import type { Run } from '../core/run.ts'
 
 /** 입력 lease가 살아 있는 실행. Pi가 강제로 끝난 직후에는 다른 Pi가 실행 중인지 구분할 수 없다 */
@@ -22,8 +23,11 @@ export function pauseNotice(reason: string | null, platform: NodeJS.Platform): s
   if (reason === 'DRIVER_FAILED') return '드라이버가 답하지 않았습니다. /cu-doctor로 확인하세요.'
   if (reason === 'STORAGE_UNAVAILABLE')
     return '증거를 저장할 수 없습니다. 저장 위치가 연결됐는지, 디스크 여유가 충분한지 확인하세요.'
+  if (reason === 'CAPTURE_FAILED') return '화면 캡처가 잇따라 실패했습니다. /cu-doctor로 확인하세요.'
   if (reason === 'USER_TAKEOVER') return '조작하는 동안 마우스가 움직여 제어권을 넘겼습니다.'
   if (reason === 'model_error') return '모델 서버가 답하지 않습니다. 서버가 켜져 있는지 확인하세요.'
+  if (reason === 'model_timeout')
+    return '모델의 답이 너무 오래 끝나지 않아 요청을 중단했습니다. 느린 모델이면 설정의 run.modelTimeoutSeconds를 늘리세요.'
   if (reason === 'locked') return '화면이 잠겼습니다.'
   if (reason === 'slept') return 'PC가 절전에서 돌아왔습니다.'
   return undefined
@@ -43,3 +47,8 @@ export function cleanupNotice({ kept, full }: { kept: string[]; full: boolean })
   ]
   return lines.join('\n') || undefined
 }
+
+const count = (n: number) => n.toLocaleString('en-US')
+
+export const usageLine = (t: ContextTotals): string =>
+  `모델 요청 ${t.requests}회, 입력 토큰 평균 ${count(Math.round(t.inputTokens / Math.max(1, t.requests)))} 최대 ${count(t.peakInputTokens)}, 정리 ${t.pruned}건(이미지 ${t.prunedImages}), Compact ${t.compactions}회`

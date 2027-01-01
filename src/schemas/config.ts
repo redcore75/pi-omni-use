@@ -12,7 +12,16 @@ const Target = Type.Object(
       {
         windows: Type.Optional(Type.Object({ path: Type.String({ minLength: 1 }) }, closed)),
         macos: Type.Optional(Type.Object({ bundleId: Type.String({ minLength: 1 }) }, closed)),
-        x11: Type.Optional(Type.Object({ wmClass: Type.String({ minLength: 1 }) }, closed)),
+        x11: Type.Optional(
+          Type.Object(
+            {
+              wmClass: Type.String({ minLength: 1 }),
+              /** 앱을 열 때 쓸 실행 파일이나 데스크톱 항목의 이름. 없으면 wmClass(드라이버 매핑 G17) */
+              launch: Type.Optional(Type.String({ pattern: '^[^-]' })),
+            },
+            closed,
+          ),
+        ),
       },
       closed,
     ),
@@ -44,6 +53,7 @@ const ConfigSchema = Type.Object(
         maxConsecutiveResumes: Positive(5),
         maxNoProgress: Positive(3),
         maxTransientRetries: Type.Integer({ minimum: 0, maximum: 3 }),
+        modelTimeoutSeconds: Type.Integer({ minimum: 60 }),
         keepAwake: Type.Enum(['ask', 'on', 'off']),
         onUnlock: Type.Enum(['ask', 'manual']),
       },
@@ -86,6 +96,7 @@ export const DEFAULTS: Config = {
     maxConsecutiveResumes: 5,
     maxNoProgress: 3,
     maxTransientRetries: 3,
+    modelTimeoutSeconds: 600,
     keepAwake: 'ask',
     onUnlock: 'ask',
   },

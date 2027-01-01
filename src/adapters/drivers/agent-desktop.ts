@@ -11,7 +11,6 @@ import type {
   Capture,
   Delivery,
   DesktopDriver,
-  Place,
   Point,
   Rect,
   Tree,
@@ -28,6 +27,7 @@ const MAX_OUTPUT = 32 * 1024 * 1024
 const KILL_GRACE_MS = 2_000
 /** 이보다 적게 남았으면 다시 보내지 않는다. 도중에 끊기면 결과를 알 수 없다 */
 const MIN_SCROLL_MS = 1_000
+const MIN_CLICK_MS = 1_000
 /** 포커스를 옮긴 뒤 텍스트를 보내는 데 남겨 둘 시간 */
 const MIN_TYPE_MS = 1_000
 
@@ -91,6 +91,8 @@ export interface DriverOptions {
   releaseMouse?(deadlineMs: number): Promise<boolean>
   /** X11에서 WM_CLASS가 맞는 창의 프로세스. 드라이버는 실행 파일 이름만 준다(드라이버 매핑 G16) */
   pidsOfClass?(wmClass: string, deadlineMs: number): Promise<Set<number>>
+  /** 화면의 이 지점에서 입력을 받을 창의 프로세스. X11에만 있다 */
+  pidAt?(at: Point, deadlineMs: number): Promise<number | undefined>
   /** 다른 창이 이 지점을 덮고 있는지. macOS에만 있다 */
   covered?(windowId: string, at: Point, deadlineMs: number): Promise<boolean>
   /** Windows와 Linux의 화면 잠금. 드라이버는 알려 주지 않는다. Windows에서는 잠긴 동안에도 클릭을 보낸다(드라이버 매핑 G11) */
@@ -325,7 +327,9 @@ export class AgentDesktopDriver implements DesktopDriver {
   async openApp(targetId: string, options: ActionOptions): Promise<ActionResult> {
     let app: string
     try {
-      app = this.#target(targetId)
+      const name = this.#target(targetId)
+      const x11 = this.#o.targets.find((t) => t.id === targetId)?.app.x11
+      app = (this.#o.platform === 'linux' && x11?.launch) || name
     } catch {
       return { delivery: 'not_sent', errorCode: 'POLICY_DENIED', elapsedMs: 0 }
     }
@@ -339,13 +343,10 @@ export class AgentDesktopDriver implements DesktopDriver {
     switch (request.kind) {
       case 'click':
         if ('ref' in request.at) return this.#action(['click', request.at.ref], options)
-        return this.#action(['mouse-click', '--window-id', windowId, '--window-xy', xy(request.at)], options)
+        return this.#clickAt(windowId, request.at.windowPoint, [], options)
       case 'right_click':
         if ('ref' in request.at) return this.#action(['right-click', request.at.ref], options)
-        return this.#action(
-          ['mouse-click', '--button', 'right', '--window-id', windowId, '--window-xy', xy(request.at)],
-          options,
-        )
+        return this.#clickAt(windowId, request.at.windowPoint, ['--button', 'right'], options)
       case 'double_click':
         if (!options.physicalInput) return refuse('PHYSICAL_INPUT_REQUIRED')
         return 'ref' in request.at ? this.#action(['double-click', request.at.ref], options) : refuse('NOT_SUPPORTED')
@@ -367,6 +368,34 @@ export class AgentDesktopDriver implements DesktopDriver {
       default:
         return request satisfies never
     }
+  }
+
+  /**
+   * X11에서는 좌표를 줘도 그 자리에 접근성 요소가 없으면 거부한다(드라이버 매핑 G29).
+   * 보내지 않은 것이 확실하고 사용자가 실제 마우스를 허용했으며 그 자리가 대상 앱의 창일 때만 실제 마우스로 한 번 누른다.
+   */
+  async #clickAt(windowId: string, at: Point, button: string[], options: ActionOptions): Promise<ActionResult> {
+    const from = performance.now()
+    const left = () => Math.round(options.deadlineMs - (performance.now() - from))
+    const first = await this.#action(
+      ['mouse-click', ...button, '--window-id', windowId, '--window-xy', xy(at)],
+      options,
+    )
+    const { pidAt } = this.#o
+    if (!pidAt || first.delivery !== 'not_sent' || first.errorCode !== 'NOT_SUPPORTED') return first
+    const refuse = (errorCode: ErrorCode): ActionResult => {
+      return { delivery: 'not_sent', errorCode, elapsedMs: options.deadlineMs - left() }
+    }
+    if (!options.physicalInput) return refuse('PHYSICAL_INPUT_REQUIRED')
+    const data = await this.#query(['list-windows'], { deadlineMs: left() }).catch(() => undefined)
+    const window = (Array.isArray(data) ? data : []).filter(isObject).find((w) => w.id === windowId)
+    const bounds = rectOf(window?.bounds, this.#unit)
+    if (!bounds) return refuse('STALE_OBSERVATION')
+    const spot = { x: Math.round(bounds.x + at.x), y: Math.round(bounds.y + at.y) }
+    const owner = await pidAt(spot, Math.max(1, left())).catch(() => undefined)
+    if (owner === undefined || owner !== window?.pid || left() < MIN_CLICK_MS) return refuse('TARGET_NOT_READY')
+    const sent = await this.#action(['mouse-click', ...button, `--xy=${xy(spot)}`], { ...options, deadlineMs: left() })
+    return { ...sent, elapsedMs: options.deadlineMs - left() }
   }
 
   /** 입력을 보내지 않고 창만 올리므로 실제 마우스를 허용하지 않은 실행에서도 쓴다 */
@@ -496,7 +525,7 @@ async function fitToWindow(
   if (fitted !== image) await writeFile(path, encodePng(fitted))
 }
 
-const xy = (place: Place) => ('windowPoint' in place ? `${place.windowPoint.x},${place.windowPoint.y}` : '')
+const xy = ({ x, y }: Point) => `${x},${y}`
 
 /** 종료 코드가 아니라 JSON으로 판단한다 */
 function parse(stdout: string): CallResult {

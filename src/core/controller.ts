@@ -4,7 +4,7 @@ import { type ActionContext, performAction } from './action.ts'
 import { cropTo, type ImageTransform } from './coordinates.ts'
 import { CuError, type ErrorCode, NEXT } from './errors.ts'
 import { type Observation, ObservationTracker } from './observation.ts'
-import type { Clock, DesktopDriver, EvidenceStore, Point, Tree, WindowInfo } from './ports.ts'
+import type { Clock, DesktopDriver, EvidenceStore, Point, Tree, TreeNode, WindowInfo } from './ports.ts'
 import { type Checkpoint, isEnded, type Run, type RunState, type RunStore, type SentAction } from './run.ts'
 
 const LEASE_MS = 30_000
@@ -13,6 +13,12 @@ const SLEPT_MS = LEASE_MS
 const QUERY_MS = 5_000
 const POLL_MS = 300
 const MAX_INVALID = 3
+/** 답 하나가 이만큼 끝나지 않으면 사용자에게 한 번 알린다. 긴 입력을 읽는 중일 수 있어 멈추지는 않는다 */
+const SLOW_MS = 120_000
+/** 완료 조건이 이만큼 어긋나면 조건이 잘못됐을 수 있어 사용자에게 묻는다 */
+const MAX_UNMET = 3
+/** 구조만으로 이어 갈 수 있어 한두 번은 오류만 알린다 */
+const MAX_CAPTURE_FAILURES = 5
 const PAUSING: readonly ErrorCode[] = [
   'USER_TAKEOVER',
   'ACCESS_DENIED',
@@ -55,10 +61,13 @@ export interface ControllerDeps {
   onWindow?(windowId: string): Promise<void>
   /** 조작을 보내기 직전에 누르거나 입력할 화면 좌표로 부른다 */
   onPoint?(at: Point): Promise<void>
+  /** 모델의 답이 오래 끝나지 않는다. stopped이면 실행을 멈췄으므로 요청을 중단시켜야 한다 */
+  onSlowModel?(seconds: number, stopped: boolean): void
 }
 
 export interface StartInput {
   goal: string
+  doneWhen?: string
   targetId: string
   physicalInput: boolean
   configHash: string
@@ -75,6 +84,7 @@ export const INTERRUPTED =
   'The scroll was interrupted by the mouse or another window, so nothing moved. This does not show that it is the end. Send the same scroll again.'
 /** 자른 이미지를 창 전체로 알면 box를 잘못 고른다 */
 export const REGION = 'The image shows only this region. Later box and region values refer to this image.'
+export const DIFFERENT = 'Follow "next", or choose a different element or action.'
 /** 끝에 닿은 줄 모르면 모델이 스크롤을 되풀이하며 끝내지 않는다 */
 export const AT_END =
   'Nothing moved twice in a row. This is most likely the end in that direction, so do not scroll it that way again. If the screen shows what the goal asks for, call cu_finish.'
@@ -97,6 +107,14 @@ export class Controller {
   #view: { windowId: string; transform: ImageTransform } | undefined
   #beatAt: number | undefined
   #storageFailed = false
+  /** 답을 기다리기 시작한 시각. 글을 끝없이 내보내는 모델도 있어 마지막 조각이 아니라 요청부터 잰다(검증 기록 50장) */
+  #askedAt: number | undefined
+  #slowTold = false
+  #unmet = 0
+  /** 잇따라 실패한 캡처 */
+  #captureFailures = 0
+  /** 같은 요청이 같은 오류로 끝난 횟수 */
+  #failures = new Map<string, number>()
 
   constructor(deps: ControllerDeps) {
     this.#d = deps
@@ -117,10 +135,19 @@ export class Controller {
     if (this.isActive()) throw new Error('이미 진행 중인 실행이 있습니다. /cu-stop으로 끝낸 뒤 시작하세요.')
     if (!config.targets.some((t) => t.id === input.targetId)) throw new Error('등록하지 않은 대상입니다.')
     await this.#checkSession()
+    const { doneWhen: wanted, ...rest } = input
+    // 처음부터 보이는 글자로는 끝났는지 알 수 없다
+    const doneWhen = wanted && !(await this.#shows(input.targetId, wanted)) ? { doneWhen: wanted } : {}
     const now = clock.now()
     const runId = newId('run')
     store.createRun(
-      { runId, ...input, deadlineAt: now + config.run.maxMinutes * 60_000, maxActions: config.run.maxActions },
+      {
+        runId,
+        ...rest,
+        ...doneWhen,
+        deadlineAt: now + config.run.maxMinutes * 60_000,
+        maxActions: config.run.maxActions,
+      },
       now,
     )
     this.#attach(runId, input.targetId)
@@ -188,8 +215,32 @@ export class Controller {
     if (run.state === 'PAUSED') return
     if (slept) return this.pause('slept')
     if (!this.#takeLease()) return this.pause('lease')
+    if (this.#checkModel()) return
     const caps = await driver.capabilities({ deadlineMs: QUERY_MS }).catch(() => undefined)
     if (caps?.problem === 'locked') this.#pauseIfRunning(run.runId, 'locked')
+  }
+
+  /** 모델에 요청을 보낸다 */
+  modelAsked(): void {
+    this.#askedAt = this.#d.clock.now()
+    this.#slowTold = false
+  }
+
+  /** 답이 끝났다. 도구를 실행하거나 사용자를 기다리는 시간은 세지 않는다 */
+  modelDone(): void {
+    this.#askedAt = undefined
+  }
+
+  /** 답이 너무 오래 끝나지 않아 멈췄으면 true */
+  #checkModel(): boolean {
+    if (this.#askedAt === undefined) return false
+    const waited = this.#d.clock.now() - this.#askedAt
+    const stopped = waited >= this.#d.config.run.modelTimeoutSeconds * 1000
+    if (!stopped && (waited < SLOW_MS || this.#slowTold)) return false
+    this.#slowTold = true
+    if (stopped) this.pause('model_timeout')
+    this.#d.onSlowModel?.(Math.round(waited / 1000), stopped)
+    return stopped
   }
 
   /** 잠금이나 절전으로 멈췄고 이제 화면을 쓸 수 있는지. 사용자가 멈춘 실행에는 항상 거짓이다 */
@@ -287,6 +338,7 @@ export class Controller {
     return [
       `Goal: ${run.goal}`,
       `Target app ID: ${run.targetId}`,
+      ...(run.doneWhen ? [doneWhenLine(run.doneWhen)] : []),
       ...(done.length ? ['Steps you noted as done:', ...done.map((step) => `- ${oneLine(step)}`)] : []),
       ...(sent.length
         ? [
@@ -322,44 +374,55 @@ export class Controller {
   }
 
   act(args: ActArgs, signal?: AbortSignal): Promise<Reply> {
-    return this.#guard('act', async (run) => {
-      if (this.#actedThisTurn) throw new CuError('ONE_ACTION_PER_TURN')
-      this.#actedThisTurn = true
-      if (!this.#takeLease()) throw new CuError('LEASE_LOST')
-      const before = this.#mustTracker().latest
-      const outcome = await performAction(args, this.#actionContext(run, signal))
-      this.#repeatRejected = false
-      if (args.action === 'type' && outcome.delivery !== 'not_sent') this.#textPending = outcome.status !== 'VERIFIED'
-      const { after } = outcome
-      const error = outcome.takenOver ? 'USER_TAKEOVER' : outcome.error
-      // 실패한 장면과 결과를 모르는 조작의 앞뒤는 나중에 확인할 수 있게 남긴다
-      if (outcome.status === 'FAILED' || outcome.status === 'UNKNOWN') {
-        this.#d.store.protectEvidence(
-          run.runId,
-          [before?.id, after?.id].filter((id) => id !== undefined),
-        )
-      }
-      const unchanged = outcome.status === 'FAILED' && !error
-      const scroll =
-        unchanged && !outcome.interrupted && args.action === 'scroll'
-          ? `${args.direction} ${args.elementId}`
-          : undefined
-      const note = outcome.interrupted ? INTERRUPTED : !scroll ? NO_CHANGE : scroll === this.#stuck ? AT_END : NOT_MOVED
-      this.#stuck = scroll
-      // 보내기 전에 사용자가 취소한 것은 화면 문제가 아니다
-      const cancelled = signal?.aborted && error === 'SESSION_UNAVAILABLE' && outcome.delivery === 'not_sent'
-      if (error && PAUSING.includes(error)) this.pause(cancelled ? 'user' : await this.#pauseReason(error))
-      return {
-        body: {
-          ok: outcome.status === 'VERIFIED' && !error,
-          actionId: outcome.actionId,
-          delivery: outcome.delivery,
-          ...(error ? { error, next: NEXT[error] } : {}),
-          ...(unchanged ? { note } : {}),
-          ...(after ? { observation: this.#mustTracker().render(after) } : {}),
-        },
-      }
-    })
+    const key = `${args.action} ${args.elementId ?? args.box ?? args.keys ?? ''}`
+    return this.#guard(
+      'act',
+      async (run) => {
+        if (this.#actedThisTurn) throw new CuError('ONE_ACTION_PER_TURN')
+        this.#actedThisTurn = true
+        if (!this.#takeLease()) throw new CuError('LEASE_LOST')
+        const before = this.#mustTracker().latest
+        const outcome = await performAction(args, this.#actionContext(run, signal))
+        this.#repeatRejected = false
+        if (args.action === 'type' && outcome.delivery !== 'not_sent') this.#textPending = outcome.status !== 'VERIFIED'
+        const { after } = outcome
+        const error = outcome.takenOver ? 'USER_TAKEOVER' : outcome.error
+        // 실패한 장면과 결과를 모르는 조작의 앞뒤는 나중에 확인할 수 있게 남긴다
+        if (outcome.status === 'FAILED' || outcome.status === 'UNKNOWN') {
+          this.#d.store.protectEvidence(
+            run.runId,
+            [before?.id, after?.id].filter((id) => id !== undefined),
+          )
+        }
+        const unchanged = outcome.status === 'FAILED' && !error
+        const scroll =
+          unchanged && !outcome.interrupted && args.action === 'scroll'
+            ? `${args.direction} ${args.elementId}`
+            : undefined
+        const note = outcome.interrupted
+          ? INTERRUPTED
+          : !scroll
+            ? NO_CHANGE
+            : scroll === this.#stuck
+              ? AT_END
+              : NOT_MOVED
+        this.#stuck = scroll
+        // 보내기 전에 사용자가 취소한 것은 화면 문제가 아니다
+        const cancelled = signal?.aborted && error === 'SESSION_UNAVAILABLE' && outcome.delivery === 'not_sent'
+        if (error && PAUSING.includes(error)) this.pause(cancelled ? 'user' : await this.#pauseReason(error))
+        return {
+          body: {
+            ok: outcome.status === 'VERIFIED' && !error,
+            actionId: outcome.actionId,
+            delivery: outcome.delivery,
+            ...(error ? { error, next: NEXT[error] } : {}),
+            ...(unchanged ? { note } : {}),
+            ...(after ? { observation: this.#mustTracker().render(after) } : {}),
+          },
+        }
+      },
+      key,
+    )
   }
 
   wait(args: WaitArgs, signal?: AbortSignal): Promise<Reply> {
@@ -405,21 +468,38 @@ export class Controller {
     })
   }
 
-  /** 모델의 완료 선언만으로 끝내지 않는다. 완료 조건 입력(DEC-204)이 정해지기 전에는 항상 사용자가 확인한다. */
+  /** 모델의 완료 선언만으로 끝내지 않는다. 완료 조건이 있으면 새 관측에서 확인하고, 없으면 사용자에게 묻는다(DEC-204) */
   finish(args: FinishArgs): Promise<Reply> {
     return this.#guard('finish', async (run) => {
       const { store, ask } = this.#d
       if (store.unknownActions(run.runId).length > 0) throw new CuError('DELIVERY_UNKNOWN')
       this.#move('VERIFYING')
+      let met = false
       try {
         const { observation } = await this.#look(run, 'structure')
+        met =
+          run.doneWhen !== undefined && hasOnScreen({ ...observation, nodes: observation.nodes.values() }, run.doneWhen)
         store.protectEvidence(run.runId, [...args.evidenceIds, observation.id])
       } catch (error) {
         this.#move('RUNNING')
         throw error
       }
+      // 화면을 읽는 사이에 사용자가 멈췄거나 끝냈을 수 있다
+      const now = this.run
+      if (now?.state !== 'VERIFYING') throw new CuError('SESSION_UNAVAILABLE')
+      if (met) {
+        this.#move('COMPLETED', undefined, 'code')
+        return { body: { ok: true, verifiedBy: 'code' } }
+      }
+      if (run.doneWhen && ++this.#unmet < MAX_UNMET) {
+        this.#move('RUNNING')
+        const next = `The window does not show ${JSON.stringify(run.doneWhen)} yet, so the goal is not done. Check what is left.`
+        return { body: { ok: false, next } }
+      }
+      this.#unmet = 0
       this.#move('WAIT_APPROVAL', 'finish')
-      const done = await ask('작업이 끝났나요?', `목표: ${run.goal}\n모델의 설명: ${args.reason}`)
+      const missing = run.doneWhen ? `\n완료 조건 "${run.doneWhen}"은(는) 창에서 찾지 못했습니다.` : ''
+      const done = await ask('작업이 끝났나요?', `목표: ${run.goal}\n모델의 설명: ${args.reason}${missing}`)
       if (done === undefined) return { body: { ok: false, next: 'Waiting for the user to confirm. Stop.' } }
       if (this.run?.state !== 'WAIT_APPROVAL') throw new CuError('SESSION_UNAVAILABLE')
       if (!done) {
@@ -434,6 +514,7 @@ export class Controller {
   async #guard(
     event: string,
     work: (run: Run) => Promise<{ body: { ok: boolean }; image?: Reply['image'] }>,
+    key = '',
   ): Promise<Reply> {
     const { clock, evidence } = this.#d
     const from = clock.now()
@@ -450,22 +531,34 @@ export class Controller {
       this.#storageFailed = false
       const { body, image } = await work(run)
       this.#invalid = 0
-      log('error' in body ? String(body.error) : undefined)
+      const failed = 'error' in body ? String(body.error) : undefined
+      log(failed)
+      const again = failed ? this.#again(event, key, failed) : {}
+      if (event === 'act' && body.ok) this.#failures.clear()
       if (this.#storageFailed && this.isActive()) {
         // 이미 보낸 조작의 결과는 그대로 알리고 멈춘다
         this.pause('STORAGE_UNAVAILABLE')
         const stop = { ok: false, error: 'STORAGE_UNAVAILABLE', next: NEXT.STORAGE_UNAVAILABLE }
         return { text: JSON.stringify({ ...body, ...stop }) }
       }
-      return { text: JSON.stringify(body), ...(image ? { image } : {}) }
+      return { text: JSON.stringify({ ...body, ...again }), ...(image ? { image } : {}) }
     } catch (error) {
       // 원인을 모르는 오류의 내용은 모델에 보내지 않는다
       const code = error instanceof CuError ? error.code : 'DRIVER_FAILED'
       log(code)
       await this.#onError(code)
       const detail = error instanceof CuError && code === 'INVALID_ARGS' ? { detail: error.message } : {}
-      return { text: JSON.stringify({ ok: false, delivery: 'not_sent', error: code, ...detail, next: NEXT[code] }) }
+      const body = { ok: false, delivery: 'not_sent', error: code, ...detail, next: NEXT[code] }
+      return { text: JSON.stringify({ ...body, ...this.#again(event, key, code) }) }
     }
+  }
+
+  /** 이전 결과는 컨텍스트에서 정리됐을 수 있어 모델은 같은 실패를 모르고 되풀이한다 */
+  #again(event: string, key: string, code: string): { repeated?: string } {
+    const id = `${event} ${key} ${code}`
+    const count = (this.#failures.get(id) ?? 0) + 1
+    this.#failures.set(id, count)
+    return count > 1 ? { repeated: `${count} times the same request ended with ${code}. ${DIFFERENT}` } : {}
   }
 
   async #onError(code: ErrorCode): Promise<void> {
@@ -474,7 +567,9 @@ export class Controller {
     this.#d.store.addEvent(run.runId, 'tool_error', 'warn', { code }, this.#d.clock.now())
     if (code === 'INVALID_ARGS') this.recordInvalidCall()
     else if (code === 'BUDGET_EXCEEDED') this.#move('DEADLINE', 'budget')
-    else if (PAUSING.includes(code)) this.pause(await this.#pauseReason(code))
+    else if (code === 'CAPTURE_FAILED') {
+      if (++this.#captureFailures >= MAX_CAPTURE_FAILURES) this.pause(code)
+    } else if (PAUSING.includes(code)) this.pause(await this.#pauseReason(code))
     else if (code === 'NOT_SUPPORTED') {
       if (this.#repeatRejected) this.pause('repeated_action')
       this.#repeatRejected = true
@@ -533,6 +628,7 @@ export class Controller {
         window: capture.windowBounds,
       }
       this.#view = { windowId: window.id, transform }
+      this.#captureFailures = 0
     } else if (!secure) artifactId = this.#saveTree(run, window, tree)
     const observation = this.#mustTracker().record(window, tree, transform)
     store.recordObservation({
@@ -652,6 +748,23 @@ export class Controller {
     this.#stopReason = undefined
     this.#view = undefined
     this.#beatAt = undefined
+    this.#askedAt = undefined
+    this.#unmet = 0
+    this.#captureFailures = 0
+    this.#failures.clear()
+  }
+
+  /** 창이 없거나 읽지 못하면 보이지 않는 것이다 */
+  async #shows(targetId: string, text: string): Promise<boolean> {
+    const { driver } = this.#d
+    const options = { deadlineMs: QUERY_MS }
+    const window = pickWindow(await driver.listWindows(targetId, options).catch(() => []), undefined)
+    const tree = window && (await driver.getTree(window.id, options).catch(() => undefined))
+    return (
+      window !== undefined &&
+      tree !== undefined &&
+      hasOnScreen({ window, nodes: tree.nodes, texts: tree.texts ?? [] }, text)
+    )
   }
 
   #mustTracker(): ObservationTracker {
@@ -667,7 +780,7 @@ export class Controller {
     return epoch !== undefined
   }
 
-  #move(to: RunState, reason?: string, verifiedBy?: 'user'): void {
+  #move(to: RunState, reason?: string, verifiedBy?: 'user' | 'code'): void {
     const run = this.run
     if (!run || run.state === to) return
     const { store, clock } = this.#d
@@ -689,6 +802,20 @@ export class Controller {
 function pickWindow(windows: WindowInfo[], last: WindowInfo | undefined): WindowInfo | undefined {
   const usable = windows.filter((w) => !w.minimized)
   return usable.find((w) => w.active) ?? usable.find((w) => w.id === last?.id && w.pid === last.pid) ?? usable[0]
+}
+
+export const doneWhenLine = (text: string): string =>
+  `The goal is done only when the window shows this text: ${JSON.stringify(text)}`
+
+const plain = (text: string) => text.replace(/\s+/g, ' ').trim().toLocaleLowerCase()
+
+/** 암호 입력란의 값은 보지 않는다 */
+function hasOnScreen(
+  { window, nodes, texts }: { window: WindowInfo; nodes: Iterable<TreeNode>; texts: string[] },
+  text: string,
+): boolean {
+  const all = [window.title, ...texts, ...[...nodes].flatMap((n) => (n.visible && !n.secure ? [n.name, n.value] : []))]
+  return all.some((t) => t && plain(t).includes(plain(text)))
 }
 
 const oneLine = (text: string) => text.replace(/\s+/g, ' ').trim()

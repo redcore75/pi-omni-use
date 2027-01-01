@@ -21,7 +21,8 @@
     ]
   },
   "files": [
-    "src"
+    "src",
+    "THIRD_PARTY_NOTICES.md"
   ],
   "scripts": {
     "format": "prettier --write .",
@@ -34,6 +35,9 @@
     "spike:x11": "docker build -q -t pi-omni-use-x11 -f scripts/spike/driver/x11/Dockerfile . && docker run --rm --init --network none pi-omni-use-x11",
     "spike:x11:desktop": "docker build -q -t pi-omni-use-x11-desktop --build-arg DESKTOP=1 -f scripts/spike/driver/x11/Dockerfile . && docker run --rm --init --network none pi-omni-use-x11-desktop",
     "spike:x11:apps": "docker build -q -t pi-omni-use-x11-desktop --build-arg DESKTOP=1 -f scripts/spike/driver/x11/Dockerfile . && node --disable-warning=ExperimentalWarning scripts/spike/driver/x11/apps.ts",
+    "perf": "node --disable-warning=ExperimentalWarning scripts/perf/run.ts",
+    "test:e2e": "node --disable-warning=ExperimentalWarning scripts/spike/driver/product.ts",
+    "test:e2e:x11": "docker build -q -t pi-omni-use-x11 -f scripts/spike/driver/x11/Dockerfile . && docker run --rm --init --network none pi-omni-use-x11 -- npm run --silent test:e2e",
     "docs:check": "node scripts/check-docs.mjs",
     "check": "npm run format:check && npm run typecheck && npm test && npm run test:integration && npm run docs:check"
   },

@@ -8,6 +8,8 @@ import { isSensitiveApp } from '../adapters/sensitive-apps.ts'
 import { AgentDesktopDriver, bundledDriver } from '../adapters/drivers/agent-desktop.ts'
 import { osExtras, osIndicator } from '../adapters/platform.ts'
 import { type KeepAwake, osKeepAwake } from '../adapters/power.ts'
+import { ContextMetrics } from '../core/context/context-metrics.ts'
+import type { selectPrunes } from '../core/context/context-pruner.ts'
 import { Controller } from '../core/controller.ts'
 import { CuError } from '../core/errors.ts'
 import type { AwakeHold, Clock, ControlIndicator, DesktopDriver } from '../core/ports.ts'
@@ -29,6 +31,8 @@ export interface Overrides {
   keepAwake?: KeepAwake
   /** 주기 검사 간격 */
   heartbeatMs?: number
+  /** 성능 비교(scripts/perf)에서 정리 방식을 바꿀 때만 쓴다 */
+  selectPrunes?: typeof selectPrunes
 }
 
 const systemClock: Clock = {
@@ -43,6 +47,7 @@ export class Session {
   readonly appDir: string
   controller: Controller | undefined
   config: Config | undefined
+  readonly metrics = new ContextMetrics()
   readonly #pi: ExtensionAPI
   readonly #overrides: Overrides
   readonly #indicator: ControlIndicator | undefined
@@ -210,6 +215,13 @@ export class Session {
       },
       onState: (run) => this.#onState(run),
       onPoint: async (at) => this.#indicator?.point(at),
+      onSlowModel: (seconds, stopped) => {
+        if (stopped) return this.#ctx?.abort()
+        this.#ctx?.ui.notify(
+          `모델의 답이 ${seconds}초째 끝나지 않았습니다. 기다리는 중이며 Esc로 멈출 수 있습니다.`,
+          'info',
+        )
+      },
       onWindow: async (windowId) => {
         if (this.controller?.run?.state === 'RUNNING') await this.#indicator?.show(windowId)
         // 켜는 동안 멈췄으면 남기지 않는다
@@ -251,6 +263,17 @@ export class Session {
       return true
     }
     return ctx.ui.confirm('절전을 막지 못했습니다. 그래도 진행할까요?', result.reason)
+  }
+
+  /** doctor가 쓴다. 잠깐 켰다가 바로 푼다 */
+  async checkAwake(): Promise<{ ok: boolean; detail: string }> {
+    if (this.#hold) return { ok: true, detail: '켜져 있음' }
+    // 막지 못해도 실행할 수 있으므로 문제로 보지 않는다
+    const result = await this.#keepAwake?.()
+    if (!result) return { ok: true, detail: '이 환경에서는 쓸 수 없음. 잠들거나 잠기면 조작이 멈춥니다.' }
+    if (!result.held) return { ok: true, detail: `쓸 수 없음. ${result.reason}` }
+    await result.hold.release()
+    return { ok: true, detail: '쓸 수 있음' }
   }
 
   async releaseAwake(): Promise<void> {

@@ -13,6 +13,7 @@ export interface Prune {
   summary: string
   /** 변경분의 기준이 되던 관측이 사라졌는지 */
   dropsObservation: boolean
+  hadImage: boolean
 }
 
 /** 오래된 순서로 받은 cu_* 결과 중 요약으로 바꿀 것을 고른다. 가장 최근 결과는 바꾸지 않는다. */
@@ -27,6 +28,7 @@ export function selectPrunes(results: readonly ResultEntry[], level: Pressure, m
       entryId: r.entryId,
       summary: `${MARK} ${brief(r.text)}`,
       dropsObservation: /"observationId"/.test(r.text),
+      hadImage: r.hasImage,
     }))
 }
 

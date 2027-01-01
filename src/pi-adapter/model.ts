@@ -25,14 +25,16 @@ export function remoteHost(model: ModelInfo | undefined): string | undefined {
   return ['localhost', '127.0.0.1', '[::1]'].includes(host) ? undefined : host
 }
 
+export const profileOf = (model: ModelInfo | undefined, config: Config) =>
+  model && config.model.profiles[`${model.provider}/${model.id}`]
+
 /** 모델의 좌표 순서를 도구의 표준 순서 [x1, y1, x2, y2]로 바꾼다 */
 export function normalizeBox<T extends { box?: number[]; toBox?: number[]; region?: number[] }>(
   args: T,
   model: ModelInfo | undefined,
   config: Config,
 ): T {
-  const order = model && config.model.profiles[`${model.provider}/${model.id}`]?.boxOrder
-  if (order !== 'yxyx') return args
+  if (profileOf(model, config)?.boxOrder !== 'yxyx') return args
   const swap = (box: number[] | undefined) =>
     (box ? [box[1], box[0], box[3], box[2]] : undefined) as number[] | undefined
   const [box, toBox, region] = [swap(args.box), swap(args.toBox), swap(args.region)]

@@ -1,3 +1,4 @@
+import { rm } from 'node:fs/promises'
 import { CuError } from '../core/errors.ts'
 import type { Capabilities, DesktopDriver } from '../core/ports.ts'
 
@@ -10,17 +11,22 @@ export interface Check {
 
 export interface AppCheck {
   id: string
-  state: 'ok' | 'closed' | 'denied' | 'failed'
+  state: 'ok' | 'closed' | 'denied' | 'failed' | 'no_capture'
+  /** 창 크기에 대한 캡처 크기(%) */
+  scale?: number
 }
 
 export interface DoctorInput {
   piProblem: string | undefined
+  os: { name: string; state: 'ok' | 'old' | 'untested' }
   modelProblem: string | undefined
   config: { targets: number } | Error
   driver: { version: string; expected: string } | Error
   session: Capabilities | Error
   /** 등록한 앱. 화면을 쓸 수 없으면 확인하지 않는다 */
   apps: AppCheck[]
+  /** 실행 중 절전을 막을 수 있는지 */
+  awake: { ok: boolean; detail: string }
   storage: { path: string; freeBytes: number; minFreeBytes: number } | Error
 }
 
@@ -38,19 +44,31 @@ const PROBLEMS: Record<NonNullable<Capabilities['problem']>, [string, string]> =
   no_desktop: ['데스크톱 화면이 없습니다.', '로그인한 데스크톱에서 실행하세요. SSH와 서비스에서는 쓸 수 없습니다.'],
 }
 
+const OS_NOTES = { ok: '', old: '. 지원하지 않는 버전입니다.', untested: '. 시험하지 않은 배포판입니다.' }
+
+const CAPTURE_HELP: Partial<Record<NodeJS.Platform, string>> = {
+  darwin: '시스템 설정에서 화면 기록을 허용하세요.',
+}
+
 export function accessHelp(platform: NodeJS.Platform): string {
   if (platform === 'win32') return '앱이 관리자 권한으로 실행 중이면 닫고 일반 권한으로 다시 여세요.'
   if (platform === 'darwin') return '시스템 설정에서 화면 기록과 손쉬운 사용을 허용하세요.'
   return '앱을 같은 사용자로 다시 여세요.'
 }
 
-/** 열린 창의 구조를 읽을 수 있는지만 본다. 읽은 내용은 버린다 */
+/** 열린 창의 구조와 캡처를 읽을 수 있는지만 본다. 읽은 내용은 버리고 캡처 파일은 바로 지운다 */
 export async function checkApp(driver: DesktopDriver, id: string, deadlineMs: number): Promise<AppCheck> {
   try {
     const windows = (await driver.listWindows(id, { deadlineMs })).filter((w) => !w.minimized)
     // 일부 창만 막혀도 그 창이 조작 대상으로 잡힐 수 있다
     for (const window of windows.slice(0, 3)) await driver.getTree(window.id, { deadlineMs })
-    return { id, state: windows.length > 0 ? 'ok' : 'closed' }
+    const [window] = windows
+    if (!window) return { id, state: 'closed' }
+    const capture = await driver.capture(window.id, { deadlineMs }).catch(() => undefined)
+    if (!capture) return { id, state: 'no_capture' }
+    // 지우지 못한 파일은 다음에 시작할 때 정리한다
+    await rm(capture.path, { force: true }).catch(() => {})
+    return { id, state: 'ok', scale: Math.round((capture.widthPx / capture.windowBounds.width) * 100) }
   } catch (error) {
     return { id, state: error instanceof CuError && error.code === 'ACCESS_DENIED' ? 'denied' : 'failed' }
   }
@@ -61,6 +79,12 @@ export function diagnose(input: DoctorInput, platform: NodeJS.Platform = process
   const { config, driver, session, storage } = input
   const checks: Check[] = [
     check('Pi', input.piProblem, '검증한 버전을 설치하세요.'),
+    {
+      name: 'OS',
+      ok: input.os.state !== 'old',
+      detail: `${input.os.name}${OS_NOTES[input.os.state]}`,
+      ...(input.os.state === 'old' ? { fix: 'Windows 10 1809, macOS 13, Ubuntu 24.04 이상으로 올리세요.' } : {}),
+    },
     check('모델', input.modelProblem, '/model에서 조건에 맞는 모델을 고르세요.'),
     config instanceof Error
       ? { name: '설정', ok: false, detail: config.message, fix: '설정 파일을 고치세요.' }
@@ -96,12 +120,20 @@ export function diagnose(input: DoctorInput, platform: NodeJS.Platform = process
       checks.push({ name: '화면', ok: false, detail, fix })
     }
   }
-  for (const { id, state } of input.apps) {
+  checks.push({ name: '절전 방지', ...input.awake })
+  for (const { id, state, scale } of input.apps) {
     const name = `앱 ${id}`
-    if (state === 'ok') checks.push({ name, ok: true, detail: '창을 읽을 수 있음' })
+    if (state === 'ok') checks.push({ name, ok: true, detail: `창을 읽을 수 있음. 캡처 배율 ${scale}%` })
     else if (state === 'closed') checks.push({ name, ok: true, detail: '열린 창이 없어 확인하지 않음' })
     else if (state === 'denied')
       checks.push({ name, ok: false, detail: '창을 읽을 권한이 없습니다.', fix: accessHelp(platform) })
+    else if (state === 'no_capture')
+      checks.push({
+        name,
+        ok: false,
+        detail: '창을 캡처하지 못했습니다.',
+        fix: CAPTURE_HELP[platform] ?? '앱을 다시 열고 검사하세요.',
+      })
     else checks.push({ name, ok: false, detail: '창을 읽지 못했습니다.', fix: '앱을 다시 열고 검사하세요.' })
   }
   if (storage instanceof Error)

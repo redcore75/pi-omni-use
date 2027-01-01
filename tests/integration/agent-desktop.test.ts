@@ -29,6 +29,7 @@ function setup(
   env: NodeJS.ProcessEnv = {},
   pids: number[] = [],
   lock: 'locked' | 'unlocked' | 'unknown' = 'unlocked',
+  more: { pidAt?: () => Promise<number | undefined>; launch?: string } = {},
 ) {
   const dir = mkdtempSync(join(tmpdir(), 'omni 드라이버 '))
   t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 5 }))
@@ -50,9 +51,14 @@ function setup(
       {
         id: 'app',
         kind: 'desktop',
-        app: { windows: { path: 'C:\\앱\\Memo.exe' }, macos: { bundleId: 'com.x.memo' }, x11: { wmClass: 'memo' } },
+        app: {
+          windows: { path: 'C:\\앱\\Memo.exe' },
+          macos: { bundleId: 'com.x.memo' },
+          x11: { wmClass: 'memo', ...(more.launch ? { launch: more.launch } : {}) },
+        },
       },
     ],
+    ...(more.pidAt ? { pidAt: more.pidAt } : {}),
     capturePath: () => join(dir, 'cap.png'),
     imageSize: async () => ({ widthPx: 200, heightPx: 100 }),
     pidsOfClass: async (wmClass) => new Set(wmClass === 'memo' ? pids : []),
@@ -86,6 +92,45 @@ test('전달 결과를 계약 값으로 바꾸고, 모르는 값과 없는 값�
     got,
     cases.map(([, want]) => want),
   )
+})
+
+test('X11에서 접근성 요소가 없는 자리는 대상 앱의 창일 때만 실제 마우스로 한 번 누른다', async (t) => {
+  const at = { windowPoint: { x: 10, y: 20 } }
+  const row = { ...windowRow('w-1', 'memo'), bounds: { x: 100, y: 50, width: 100, height: 50 } }
+  const click = async (code: string, pid: number | undefined, physical: boolean, delivery?: string) => {
+    const replies = { 'mouse-click': failed(code, delivery), 'list-windows': { ok: true, data: [row] } }
+    const s = setup(t, replies, 'linux', {}, [], 'unlocked', { pidAt: async () => pid })
+    const { errorCode } = await s.act({ kind: 'click', at }, physical)
+    return [errorCode, s.calls().filter((c) => c.args.includes('mouse-click')).length]
+  }
+  assert.deepEqual(await click('ACTION_NOT_SUPPORTED', 7, false), ['PHYSICAL_INPUT_REQUIRED', 1])
+  assert.deepEqual(await click('ACTION_NOT_SUPPORTED', 8, true), ['TARGET_NOT_READY', 1])
+  assert.deepEqual(await click('ACTION_NOT_SUPPORTED', undefined, true), ['TARGET_NOT_READY', 1])
+  assert.deepEqual(await click('ACTION_NOT_SUPPORTED', 7, true), ['NOT_SUPPORTED', 2])
+  assert.deepEqual(await click('ACTION_NOT_SUPPORTED', 7, true, 'delivery_uncertain'), ['NOT_SUPPORTED', 1])
+  assert.equal((await click('STALE_REF', 7, true))[1], 1)
+
+  const s = setup(
+    t,
+    { 'mouse-click': failed('ACTION_NOT_SUPPORTED'), 'list-windows': { ok: true, data: [row] } },
+    'linux',
+    {},
+    [],
+    'unlocked',
+    { pidAt: async () => 7 },
+  )
+  await s.act({ kind: 'right_click', at }, true)
+  assert.deepEqual(s.calls().at(-1)?.args, ['--headed', 'mouse-click', '--button', 'right', '--xy=110,70'])
+})
+
+test('X11 앱은 설정에 적은 실행 이름으로 연다', async (t) => {
+  const app = async (launch?: string) => {
+    const s = setup(t, { launch: sent('delivered_unverified') }, 'linux', {}, [], 'unlocked', launch ? { launch } : {})
+    await s.driver.openApp('app', { requestId: 'r', physicalInput: false, deadlineMs: 5000 })
+    const args = s.calls().at(-1)?.args ?? []
+    return args[args.indexOf('--app') + 1]
+  }
+  assert.deepEqual([await app(), await app('org.memo.Memo')], ['memo', 'org.memo.Memo'])
 })
 
 test('T13 시간 초과, 비정상 종료, 깨진 응답은 uncertain이다', async (t) => {
@@ -536,10 +581,14 @@ test('조작할 수 없는 글자를 읽되 버튼 안의 글자, 아이콘, 숨
   }
   const { driver } = setup(t, { snapshot: { ok: true, data: { complete: true, tree } } })
   const read = await driver.getTree('w-1', { deadlineMs: 5000 })
-  assert.deepEqual(read.texts, ['식은 12 +', '이름 없는 행의 글자'])
+  assert.deepEqual(read.texts, ['식은 12 +'])
   assert.deepEqual(
-    read.nodes.map((n) => n.ref),
-    ['e1', 'e2', 'e3'],
+    read.nodes.map((n) => [n.ref, n.name]),
+    [
+      ['e1', '표시는 12'],
+      ['e2', '1'],
+      ['e3', '이름 없는 행의 글자'],
+    ],
   )
 })
 

@@ -130,27 +130,49 @@ export function windowRequest(opcode: number, window: number): Buffer {
 /** WM_CLASS의 두 이름 중 하나가 같은 창을 가진 프로세스. 창 관리자가 아는 창만 본다 */
 export function pidsOfClass(env: NodeJS.ProcessEnv, wmClass: string, deadlineMs: number): Promise<Set<number>> {
   return withX11(env, deadlineMs, async (x) => {
-    const atom = async (name: string) => (await x.ask(named(16, name, 1))).readUInt32LE(8)
-    const property = async (window: number, name: number) => {
-      const request = Buffer.alloc(24)
-      request.set([20, 0, 6, 0])
-      request.writeUInt32LE(window, 4)
-      request.writeUInt32LE(name, 8)
-      request.writeUInt32LE(MAX_PROPERTY_WORDS, 20)
-      // 목록을 받은 뒤 닫힌 창은 거부된다
-      const reply = await x.ask(request).catch(() => undefined)
-      return reply?.subarray(32, 32 + (reply.readUInt32LE(16) * reply[1]!) / 8) ?? Buffer.alloc(0)
-    }
-    const [list, pid] = [await atom('_NET_CLIENT_LIST'), await atom('_NET_WM_PID')]
-    const windows = await property(x.root, list)
+    const [list, pid] = [await atom(x, '_NET_CLIENT_LIST'), await atom(x, '_NET_WM_PID')]
+    const windows = await property(x, x.root, list)
     const pids = new Set<number>()
     for (let at = 0; at + 4 <= windows.length; at += 4) {
       const window = windows.readUInt32LE(at)
-      const names = (await property(window, WM_CLASS)).toString().toLowerCase().split('\0')
-      const owner = await property(window, pid)
+      const names = (await property(x, window, WM_CLASS)).toString().toLowerCase().split('\0')
+      const owner = await property(x, window, pid)
       if (names.includes(wmClass.toLowerCase()) && owner.length === 4) pids.add(owner.readUInt32LE())
     }
     return pids
+  })
+}
+
+const atom = async (x: X11, name: string) => (await x.ask(named(16, name, 1))).readUInt32LE(8)
+
+async function property(x: X11, window: number, name: number): Promise<Buffer> {
+  const request = Buffer.alloc(24)
+  request.set([20, 0, 6, 0])
+  request.writeUInt32LE(window, 4)
+  request.writeUInt32LE(name, 8)
+  request.writeUInt32LE(MAX_PROPERTY_WORDS, 20)
+  // 목록을 받은 뒤 닫힌 창은 거부된다
+  const reply = await x.ask(request).catch(() => undefined)
+  return reply?.subarray(32, 32 + (reply.readUInt32LE(16) * reply[1]!) / 8) ?? Buffer.alloc(0)
+}
+
+/** 화면의 이 지점을 눌렀을 때 입력을 받을 창의 프로세스. 프로세스를 적지 않은 창이 덮고 있으면 undefined */
+export function pidAtX11(env: NodeJS.ProcessEnv, at: Point, deadlineMs: number): Promise<number | undefined> {
+  return withX11(env, deadlineMs, async (x) => {
+    const pid = await atom(x, '_NET_WM_PID')
+    const request = Buffer.alloc(16)
+    request.set([40, 0, 4, 0])
+    request.writeUInt32LE(x.root, 4)
+    request.writeInt16LE(at.x, 12)
+    request.writeInt16LE(at.y, 14)
+    let found: number | undefined
+    // 창 관리자의 테두리 안에 앱의 창이 들어 있으므로 안쪽으로 따라간다
+    for (let window = x.root; window !== 0; window = (await x.ask(request)).readUInt32LE(8)) {
+      const owner = window === x.root ? Buffer.alloc(0) : await property(x, window, pid)
+      if (owner.length === 4) found = owner.readUInt32LE()
+      request.writeUInt32LE(window, 8)
+    }
+    return found
   })
 }
 
