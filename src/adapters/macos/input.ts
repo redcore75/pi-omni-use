@@ -1,4 +1,5 @@
 import { execFile } from 'node:child_process'
+import { OSASCRIPT } from './osascript.ts'
 
 /**
  * 왼쪽 버튼이 눌려 있을 때만 그 자리에서 뗀다. 누르거나 옮기지 않는다.
@@ -20,8 +21,6 @@ held() ? 'held' : 'free'
 export function releaseMouse(deadlineMs: number): Promise<boolean> {
   return new Promise((resolve) => {
     const args = ['-l', 'JavaScript', '-e', SCRIPT]
-    execFile('/usr/bin/osascript', args, { timeout: deadlineMs }, (error, stdout) =>
-      resolve(!error && stdout.trim() === 'free'),
-    )
+    execFile(OSASCRIPT, args, { timeout: deadlineMs }, (error, stdout) => resolve(!error && stdout.trim() === 'free'))
   })
 }

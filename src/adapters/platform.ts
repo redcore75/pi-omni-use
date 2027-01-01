@@ -1,12 +1,12 @@
 import type { ControlIndicator } from '../core/ports.ts'
 import type { DriverOptions } from './drivers/agent-desktop.ts'
 import { WindowIndicator } from './indicator.ts'
-import { MacIndicator } from './macos-indicator.ts'
-import { releaseMouse } from './macos-input.ts'
-import { coveredMac } from './macos-windows.ts'
-import { Indicator } from './windows-indicator.ts'
-import { windowsScreenLock } from './windows-session.ts'
-import { pidsOfClass, releaseMouseX11 } from './x11.ts'
+import { MacIndicator } from './macos/indicator.ts'
+import { releaseMouse } from './macos/input.ts'
+import { coveredMac } from './macos/windows.ts'
+import { Indicator } from './windows/indicator.ts'
+import { windowsScreenLock } from './windows/session.ts'
+import { pidsOfClass, releaseMouseX11 } from './x11/client.ts'
 
 /** 드라이버에 없어 OS별로 채우는 기능. Windows의 버튼 떼기는 시험 뒤 추가한다(DEC-209) */
 export function osExtras(

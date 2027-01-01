@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 import type { PowerGuard } from '../core/ports.ts'
-import { hasEnded } from './indicator.ts'
+import { hasEnded } from './helper-process.ts'
 
 export type KeepAwake = PowerGuard['keepAwake']
 
@@ -96,6 +96,6 @@ export function osKeepAwake(platform: NodeJS.Platform, env: NodeJS.ProcessEnv): 
   if (platform !== 'win32') return undefined
   return keepAwakeWith(join(env.SystemRoot ?? 'C:\\Windows', 'System32\\WindowsPowerShell\\v1.0\\powershell.exe'), [
     ...['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File'],
-    fileURLToPath(new URL('./windows-awake.ps1', import.meta.url)),
+    fileURLToPath(new URL('./windows/awake.ps1', import.meta.url)),
   ])
 }

@@ -63,7 +63,7 @@ export function windowsScreenLock(env: NodeJS.ProcessEnv): ReadScreenLock {
     join(env.SystemRoot ?? 'C:\\Windows', 'System32\\WindowsPowerShell\\v1.0\\powershell.exe'),
     [
       ...['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File'],
-      fileURLToPath(new URL('./windows-session.ps1', import.meta.url)),
+      fileURLToPath(new URL('./session.ps1', import.meta.url)),
     ],
   ))
 }

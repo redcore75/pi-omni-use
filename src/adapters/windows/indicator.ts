@@ -1,8 +1,9 @@
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { IndicatorProcess, startHelper } from './indicator.ts'
+import { startHelper } from '../helper-process.ts'
+import { IndicatorProcess } from '../indicator.ts'
 
-const SCRIPT = fileURLToPath(new URL('./windows-indicator.ps1', import.meta.url))
+const SCRIPT = fileURLToPath(new URL('./indicator.ps1', import.meta.url))
 const POWERSHELL = join(process.env.SystemRoot ?? 'C:\\Windows', 'System32\\WindowsPowerShell\\v1.0\\powershell.exe')
 
 const run = (args: string[]) =>

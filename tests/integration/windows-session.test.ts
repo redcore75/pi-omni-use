@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { type TestContext, test } from 'node:test'
 import { fileURLToPath } from 'node:url'
-import { screenLockReader, windowsScreenLock } from '../../src/adapters/windows-session.ts'
+import { screenLockReader, windowsScreenLock } from '../../src/adapters/windows/session.ts'
 
 const script = fileURLToPath(new URL('../fixtures/fake-screen-lock.mjs', import.meta.url))
 

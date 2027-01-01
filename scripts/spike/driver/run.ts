@@ -15,20 +15,20 @@ import { createInterface } from 'node:readline/promises'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
-import { pngSize } from '../../../src/adapters/desktop-local.ts'
+import { pngSize } from '../../../src/adapters/png.ts'
 import {
   AgentDesktopDriver,
   bundledDriver,
   type CallResult,
   DRIVER_VERSION,
 } from '../../../src/adapters/drivers/agent-desktop.ts'
-import { osExtras } from '../../../src/adapters/os-extras.ts'
+import { osExtras } from '../../../src/adapters/platform.ts'
 import { CuError } from '../../../src/core/errors.ts'
 import type { TargetConfig } from '../../../src/schemas/config.ts'
 import { CHECKS, type Finding, runChecks, summarize, TARGET, type Trial, trialWindow } from './checks.ts'
 import type { IndicatorProcess } from '../../../src/adapters/indicator.ts'
-import { MacIndicator } from '../../../src/adapters/macos-indicator.ts'
-import { Indicator } from '../../../src/adapters/windows-indicator.ts'
+import { MacIndicator } from '../../../src/adapters/macos/indicator.ts'
+import { Indicator } from '../../../src/adapters/windows/indicator.ts'
 import { BUNDLE_ID, LAYOUT, POWERSHELL, type TrialState, TrialWindow, WindowClosed, WM_CLASS } from './window.ts'
 
 const HELP = `드라이버 시험(A-3). 시험용 창을 띄우고 그 창만 조작한다.

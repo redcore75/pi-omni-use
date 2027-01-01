@@ -3,7 +3,8 @@ import { execFile } from 'node:child_process'
 import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
 import { createContext, runInContext } from 'node:vm'
-import { MacIndicator, OSASCRIPT, SCRIPT } from '../../src/adapters/macos-indicator.ts'
+import { MacIndicator, SCRIPT } from '../../src/adapters/macos/indicator.ts'
+import { OSASCRIPT } from '../../src/adapters/macos/osascript.ts'
 
 interface Rect {
   x: number

@@ -1,8 +1,9 @@
 import { fileURLToPath } from 'node:url'
-import { IndicatorProcess, startHelper } from './indicator.ts'
+import { startHelper } from '../helper-process.ts'
+import { IndicatorProcess } from '../indicator.ts'
+import { OSASCRIPT } from './osascript.ts'
 
-export const OSASCRIPT = '/usr/bin/osascript'
-export const SCRIPT = fileURLToPath(new URL('./macos-indicator.js', import.meta.url))
+export const SCRIPT = fileURLToPath(new URL('./indicator.js', import.meta.url))
 
 /** 제어 중임을 알리는 빨간 테두리와 조작할 자리를 가리키는 빨간 화살표 */
 export class MacIndicator extends IndicatorProcess {

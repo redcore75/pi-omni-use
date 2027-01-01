@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { findCookie, pidsOfClass, releaseMouseX11 } from '../../src/adapters/x11.ts'
+import { findCookie, pidsOfClass, releaseMouseX11 } from '../../src/adapters/x11/client.ts'
 
 const field = (value: string) => Buffer.concat([Buffer.from([0, value.length]), Buffer.from(value)])
 const entry = (family: number, address: string, display: string, data: string, name = 'MIT-MAGIC-COOKIE-1') =>

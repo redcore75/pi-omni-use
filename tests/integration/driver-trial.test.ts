@@ -7,7 +7,7 @@ import { type TestContext, test } from 'node:test'
 import { crc32, deflateSync } from 'node:zlib'
 import { CHECKS, type Finding, runChecks, summarize, type Trial } from '../../scripts/spike/driver/checks.ts'
 import { findMarkers } from '../../scripts/spike/driver/png.ts'
-import { Indicator } from '../../src/adapters/windows-indicator.ts'
+import { Indicator } from '../../src/adapters/windows/indicator.ts'
 import {
   type Bench,
   LAYOUT,

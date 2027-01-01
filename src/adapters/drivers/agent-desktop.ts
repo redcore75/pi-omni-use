@@ -15,11 +15,11 @@ import type {
   Point,
   Rect,
   Tree,
-  TreeNode,
   WindowInfo,
 } from '../../core/ports.ts'
 import type { TargetConfig } from '../../schemas/config.ts'
-import type { ReadScreenLock } from '../windows-session.ts'
+import type { ReadScreenLock } from '../windows/session.ts'
+import { isObject, type Json, markUndrawn, nodesIn, rectOf, scrollAreaOf, str, textsIn } from './agent-desktop-tree.ts'
 import { decodePng, encodePng, padBorder, type Pixels, trimShadow } from '../png.ts'
 
 /** 원천: 드라이버 매핑. agent-desktop 1.4.1, 응답 형식 2.7 */
@@ -30,10 +30,6 @@ const KILL_GRACE_MS = 2_000
 const MIN_SCROLL_MS = 1_000
 /** 포커스를 옮긴 뒤 텍스트를 보내는 데 남겨 둘 시간 */
 const MIN_TYPE_MS = 1_000
-
-type Json = Record<string, unknown>
-const isObject = (value: unknown): value is Json => typeof value === 'object' && value !== null && !Array.isArray(value)
-const str = (value: unknown) => (typeof value === 'string' ? value : '')
 
 export type CallResult =
   | { kind: 'not_started' }
@@ -233,7 +229,7 @@ export class AgentDesktopDriver implements DesktopDriver {
     if (!Array.isArray(data)) throw new CuError('DRIVER_FAILED')
     const owns = await this.#matcher(targetId, options)
     return data.filter(isObject).flatMap((w) => {
-      const bounds = this.#rect(w.bounds)
+      const bounds = rectOf(w.bounds, this.#unit)
       if (!owns(w) || w.visible === false || !bounds || !str(w.id) || typeof w.pid !== 'number') return []
       return [
         {
@@ -294,54 +290,18 @@ export class AgentDesktopDriver implements DesktopDriver {
     const data = isObject(all) && all.complete === true ? all : await read('-i')
     if (!isObject(data) || !isObject(data.tree)) throw new CuError('DRIVER_FAILED')
     if (this.#o.platform === 'linux') markUndrawn(data.tree)
-    const nodes: TreeNode[] = []
-    this.#seen.clear()
-    this.#collect(data.tree, nodes)
+    const { nodes, seen } = nodesIn(data.tree, this.#unit)
+    this.#seen = seen
     const known = new Set(nodes.flatMap((n) => [n.name, n.value]))
     const texts = [...new Set(textsIn(data.tree))].filter((text) => !known.has(text))
     return { windowId, complete: data.complete === true, nodes, texts }
-  }
-
-  #collect(node: Json, out: TreeNode[]): void {
-    const states = Array.isArray(node.states) ? node.states.map(str) : []
-    const role = str(node.role)
-    const bounds = this.#rect(node.bounds)
-    if (str(node.ref_id)) {
-      this.#seen.set(str(node.ref_id), node)
-      out.push({
-        ref: str(node.ref_id),
-        role,
-        name: str(node.name),
-        enabled: !states.includes('disabled'),
-        visible: !states.includes('offscreen') && !states.includes('hidden'),
-        ...(str(node.native_id) ? { nativeId: str(node.native_id) } : {}),
-        ...(typeof node.value === 'string' ? { value: node.value } : {}),
-        ...(bounds ? { bounds } : {}),
-        ...(/secure|password/i.test([role, ...states].join(' ')) ? { secure: true } : {}),
-      })
-    }
-    for (const child of Array.isArray(node.children) ? node.children : [])
-      if (isObject(child)) this.#collect(child, out)
-  }
-
-  #rect(value: unknown): Rect | undefined {
-    if (!isObject(value)) return undefined
-    const { x, y, width, height } = value
-    if (![x, y, width, height].every((n) => typeof n === 'number' && Number.isFinite(n))) return undefined
-    return {
-      x: Number(x),
-      y: Number(y),
-      width: Number(width),
-      height: Number(height),
-      unit: this.#o.platform === 'darwin' ? 'point' : 'pixel',
-    }
   }
 
   async capture(windowId: string, options: { deadlineMs: number; signal?: AbortSignal }): Promise<Capture> {
     const path = this.#o.capturePath()
     const data = await this.#query(['list-windows'], options)
     const window = (Array.isArray(data) ? data : []).filter(isObject).find((w) => w.id === windowId)
-    const windowBounds = this.#rect(window?.bounds)
+    const windowBounds = rectOf(window?.bounds, this.#unit)
     if (!windowBounds) throw new CuError('STALE_OBSERVATION')
     await this.#query(['screenshot', '--window-id', windowId, path], options)
     if (this.#o.platform === 'darwin') await fitToWindow(path, windowBounds, trimShadow)
@@ -435,6 +395,10 @@ export class AgentDesktopDriver implements DesktopDriver {
     return { ...sent, elapsedMs: elapsed() }
   }
 
+  get #unit(): Rect['unit'] {
+    return this.#o.platform === 'darwin' ? 'point' : 'pixel'
+  }
+
   /**
    * macOS와 X11의 목록은 스크롤을 거부한다. macOS는 감싼 스크롤 영역이 -i 조회에 나오지 않는다(드라이버 매핑 G15).
    * 보내지 않은 것이 확실할 때만 전체 구조에서 상위 영역을 찾아 그쪽으로 보낸다.
@@ -458,30 +422,12 @@ export class AgentDesktopDriver implements DesktopDriver {
     return { ...(await send(area, left())), elapsedMs: Math.round(performance.now() - from) }
   }
 
-  /**
-   * 요소를 감싼 가장 가까운 스크롤 영역. 없으면 스크롤할 수 있다고 알리는 상위 요소다(드라이버 매핑 G23).
-   * 같은 요소가 여럿이고 영역이 하나로 정해지지 않으면 찾지 않은 것으로 한다
-   */
   async #scrollArea(windowId: string, ref: string, deadlineMs: number): Promise<string | undefined> {
     const target = this.#seen.get(ref)
     if (!target) return undefined
-    const key = (n: Json) => JSON.stringify([n.role, n.name, n.native_id, this.#rect(n.bounds)])
     const args = ['snapshot', '--window-id', windowId, '--include-bounds', '--max-depth', '50']
     const data = await this.#query(args, { deadlineMs })
-    const found: (string | undefined)[] = []
-    const visit = (node: Json, area?: string, table?: string) => {
-      if (key(node) === key(target)) found.push(area ?? table)
-      const own = str(node.ref_id) || undefined
-      const inside = node.role === 'scrollarea' ? own : area
-      const children = childrenOf(node)
-      const lists = children.filter(canScroll)
-      // 스크롤 막대는 옆에 있는 목록을 움직인다
-      const beside = lists.length === 1 ? str(lists[0]?.ref_id) || undefined : undefined
-      const outer = canScroll(node) ? own : table
-      for (const child of children) visit(child, inside, child.role === 'scrollbar' ? (beside ?? outer) : outer)
-    }
-    if (isObject(data) && isObject(data.tree)) visit(data.tree)
-    return new Set(found).size === 1 ? found[0] : undefined
+    return isObject(data) && isObject(data.tree) ? scrollAreaOf(data.tree, target) : undefined
   }
 
   #combo(keys: string): string {
@@ -506,38 +452,6 @@ export class AgentDesktopDriver implements DesktopDriver {
     if (!(await this.#o.releaseMouse(options.deadlineMs))) throw new CuError('DRIVER_FAILED')
     return 'released'
   }
-}
-
-const childrenOf = (node: Json): Json[] => (Array.isArray(node.children) ? node.children.filter(isObject) : [])
-
-const canScroll = (node: Json) => Array.isArray(node.available_actions) && node.available_actions.includes('Scroll')
-
-/**
- * X11의 일부 목록은 화면 밖의 행을 숨김 표시 없이 위치만 빼고 준다(드라이버 매핑 G24).
- * 역할이 같은 형제에는 위치가 있을 때만 화면 밖으로 본다. 위치를 아예 알리지 않는 앱이 있기 때문이다
- */
-function markUndrawn(node: Json, outside = false): void {
-  const children = childrenOf(node)
-  const drawn = new Set(children.filter((c) => isObject(c.bounds)).map((c) => c.role))
-  for (const child of children) {
-    const hidden = !isObject(child.bounds) && (outside || drawn.has(child.role))
-    if (hidden) child.states = [...(Array.isArray(child.states) ? child.states : []), 'offscreen']
-    markUndrawn(child, hidden)
-  }
-}
-
-/** 버튼 안의 글자처럼 이름 있는 요소에 든 것과 아이콘 글꼴은 뺀다 */
-function textsIn(node: Json): string[] {
-  const states = Array.isArray(node.states) ? node.states.map(str) : []
-  const role = str(node.role)
-  if (/secure|password/i.test([role, ...states].join(' '))) return []
-  if (str(node.ref_id) && str(node.name)) return []
-  const hidden = states.includes('offscreen') || states.includes('hidden')
-  const empty = isObject(node.bounds) && node.bounds.height === 0
-  const text = (str(node.name) || str(node.value)).replace(/[\p{Co}\s]+/gu, ' ').trim()
-  const own = !str(node.ref_id) && role === 'statictext' && !hidden && !empty && text ? [text] : []
-  const children = Array.isArray(node.children) ? node.children.filter(isObject) : []
-  return [...own, ...children.flatMap(textsIn)]
 }
 
 const locked = (from: number): ActionResult => ({

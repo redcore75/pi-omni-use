@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { test } from 'node:test'
-import { pidsOfClass, releaseMouseX11 } from '../../src/adapters/x11.ts'
+import { pidsOfClass, releaseMouseX11 } from '../../src/adapters/x11/client.ts'
 
 /** 버튼을 실제로 누르므로 가상 화면을 쓰는 컨테이너에서만 실행한다 */
 const skip = process.platform !== 'linux' || !existsSync('/.dockerenv') || !process.env.DISPLAY

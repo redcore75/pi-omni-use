@@ -3,7 +3,8 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSyn
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
-import { isSensitiveApp, pngSize } from '../../src/adapters/desktop-local.ts'
+import { pngSize } from '../../src/adapters/png.ts'
+import { isSensitiveApp } from '../../src/adapters/sensitive-apps.ts'
 import { checkApp, diagnose, type DoctorInput, formatChecks } from '../../src/cli/doctor.ts'
 import { type ResultEntry, selectPrunes } from '../../src/core/context/context-pruner.ts'
 import { pressure } from '../../src/core/context/token-budget.ts'
@@ -107,6 +108,8 @@ test('PNG 크기를 읽고 다른 형식은 거부한다', async (t) => {
 test('터미널과 시스템 설정은 경로가 달라도 구분한다', () => {
   assert.equal(isSensitiveApp('C:\\Windows\\System32\\CMD.exe'), true)
   assert.equal(isSensitiveApp('com.apple.Terminal'), true)
+  for (const name of ['Thunar', 'org.gnome.Nautilus', 'dolphin']) assert.equal(isSensitiveApp(name), true, name)
+  assert.equal(isSensitiveApp('mousepad'), false)
   assert.equal(isSensitiveApp('C:\\Windows\\notepad.exe'), false)
 })
 

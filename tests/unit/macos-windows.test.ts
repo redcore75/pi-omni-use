@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { covers } from '../../src/adapters/macos-windows.ts'
+import { covers } from '../../src/adapters/macos/windows.ts'
 
 test('앞에 있는 창이 그 지점을 덮을 때만 덮인 것으로 본다', () => {
   const at = { x: 50, y: 50 }

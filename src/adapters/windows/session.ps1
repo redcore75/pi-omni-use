@@ -1,4 +1,4 @@
-# Answers whether this Windows session is locked. It only reads. Used by windows-session.ts.
+# Answers whether this Windows session is locked. It only reads. Used by session.ts.
 # Each input line is a request id. The answer is "<id> locked", "<id> unlocked" or "<id> unknown".
 # Ends when the input closes, so it never outlives the parent process.
 $ErrorActionPreference = 'Stop'

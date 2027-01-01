@@ -1,4 +1,14 @@
+import { readFile } from 'node:fs/promises'
 import { crc32, deflateSync, inflateSync } from 'node:zlib'
+
+/** PNG 머리말에서 크기를 읽는다 */
+export async function pngSize(path: string): Promise<{ widthPx: number; heightPx: number }> {
+  const bytes = await readFile(path)
+  const isPng =
+    bytes.length >= 24 && bytes.readUInt32BE(0) === 0x89504e47 && bytes.toString('latin1', 12, 16) === 'IHDR'
+  if (!isPng) throw new Error('PNG가 아닙니다')
+  return { widthPx: bytes.readUInt32BE(16), heightPx: bytes.readUInt32BE(20) }
+}
 
 export interface Pixels {
   width: number

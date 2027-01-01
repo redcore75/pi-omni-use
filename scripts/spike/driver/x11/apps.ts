@@ -94,6 +94,7 @@ async function trial(id: string, app: App, model: string, settings: string, log:
       continue
     }
     if (event.type === 'extension_ui_request' && event.method === 'confirm') {
+      if (log) console.log(`  ${id} 질문: ${event.title}`)
       const message = String(event.message ?? '')
       let confirmed = true
       if (event.title?.includes('작업이 끝났나요')) {

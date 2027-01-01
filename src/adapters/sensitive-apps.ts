@@ -1,14 +1,3 @@
-import { readFile } from 'node:fs/promises'
-
-/** PNG 머리말에서 크기를 읽는다 */
-export async function pngSize(path: string): Promise<{ widthPx: number; heightPx: number }> {
-  const bytes = await readFile(path)
-  const isPng =
-    bytes.length >= 24 && bytes.readUInt32BE(0) === 0x89504e47 && bytes.toString('latin1', 12, 16) === 'IHDR'
-  if (!isPng) throw new Error('PNG가 아닙니다')
-  return { widthPx: bytes.readUInt32BE(16), heightPx: bytes.readUInt32BE(20) }
-}
-
 const SENSITIVE = [
   ...[
     'cmd.exe',
@@ -32,6 +21,9 @@ const SENSITIVE = [
     'alacritty',
     'gnome-control-center',
   ],
+  // Linux 파일 관리자의 WM_CLASS
+  ...['thunar', 'nautilus', 'org.gnome.nautilus', 'nemo', 'caja', 'dolphin', 'org.kde.dolphin'],
+  ...['pcmanfm', 'pcmanfm-qt', 'io.elementary.files'],
 ]
 
 /** 입력마다 승인받을 앱. 목록은 완전하지 않으므로 앱 허용 목록이 기본 경계다 */

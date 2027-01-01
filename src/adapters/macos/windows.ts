@@ -1,5 +1,6 @@
 import { execFile } from 'node:child_process'
-import type { Point } from '../core/ports.ts'
+import type { Point } from '../../core/ports.ts'
+import { OSASCRIPT } from './osascript.ts'
 
 /**
  * 창보다 앞에 있는 창의 층, 캡처 허용, 범위를 앞에서부터 읽는다. 내용과 제목은 읽지 않는다.
@@ -52,7 +53,7 @@ export function coveredMac(windowId: string, at: Point, deadlineMs: number): Pro
     const window = /^w-(\d+)$/.exec(windowId)?.[1]
     if (!window) return reject(new Error('창 번호가 아님'))
     const args = ['-l', 'JavaScript', '-e', SCRIPT, window]
-    execFile('/usr/bin/osascript', args, { timeout: deadlineMs }, (error, stdout) => {
+    execFile(OSASCRIPT, args, { timeout: deadlineMs }, (error, stdout) => {
       if (error) return reject(error)
       try {
         resolve(covers(JSON.parse(stdout) as Above[], at))

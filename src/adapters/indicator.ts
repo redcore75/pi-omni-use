@@ -1,30 +1,13 @@
-import { type ChildProcess, spawn } from 'node:child_process'
+import type { ChildProcess } from 'node:child_process'
 import { once } from 'node:events'
 import type { Socket } from 'node:net'
 import { setTimeout as sleep } from 'node:timers/promises'
 import type { ControlIndicator, Point } from '../core/ports.ts'
+import { finished, hasEnded } from './helper-process.ts'
 
 const START_MS = 15_000
-const STOP_MS = 5000
 /** 화살표가 도착해 눈에 띌 때까지. 보조 스크립트의 이동 시간(300ms)보다 길어야 한다 */
 const POINT_MS = 450
-
-export function startHelper(command: string, args: string[]): ChildProcess {
-  const child = spawn(command, args, { windowsHide: true, stdio: ['pipe', 'pipe', 'ignore'] })
-  child.stdin.on('error', () => {})
-  child.on('error', () => {})
-  return child
-}
-
-export const hasEnded = (child: ChildProcess) => child.exitCode !== null || child.signalCode !== null
-
-/** 정상으로 끝났으면 true */
-async function finished(child: ChildProcess): Promise<boolean> {
-  if (!hasEnded(child)) {
-    await Promise.race([once(child, 'exit').catch(() => {}), sleep(STOP_MS, undefined, { ref: false })])
-  }
-  return child.exitCode === 0
-}
 
 /** 표시를 맡은 보조 프로세스. 표준 입력에 창 번호나 "x y"를 한 줄씩 보내고, 입력이 닫히면 스스로 끝난다 */
 export class IndicatorProcess {
