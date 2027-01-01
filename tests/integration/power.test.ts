@@ -38,7 +38,8 @@ test('T31 macOS는 이 프로세스가 절전과 화면 꺼짐을 모두 막을 
   assert.equal(holdsAssertions(assertions(123, ...BOTH), 12), false)
 
   const stay = ['-e', 'setInterval(() => {}, 1000)']
-  const all = Array.from({ length: 70_000 }, (_, pid) => assertions(pid, ...BOTH)).join('\n')
+  // macOS의 프로세스 번호는 99,998까지 올라간다
+  const all = Array.from({ length: 100_000 }, (_, pid) => assertions(pid, ...BOTH)).join('\n')
   const good = await caffeinateWith(process.execPath, stay, async () => all)()
   assert.ok(good.held)
   await good.hold.release()

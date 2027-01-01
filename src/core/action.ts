@@ -113,11 +113,12 @@ export async function performAction(args: ActArgs, ctx: ActionContext): Promise<
     return { actionId, status: 'ERROR', delivery: 'not_sent', error: code }
   }
   let request: ActionRequest | undefined
+  let at: Point | undefined
   try {
     // 화살표가 움직이는 동안 화면이 바뀔 수 있으므로 다시 확인하기 전에 가리킨다
     const from = place?.from
     const spot = from && 'windowPoint' in from ? from.windowPoint : nodes[0]?.bounds
-    const at = before && screenPoint(spot, before.window.bounds)
+    at = before && screenPoint(spot, before.window.bounds)
     if (at) await ctx.onPoint?.(at)
     if (before && place) request = await recheck(args, ctx, before, nodes, place, approvalId !== undefined)
     if (ctx.signal?.aborted) return notSent('SESSION_UNAVAILABLE')
@@ -144,7 +145,7 @@ export async function performAction(args: ActArgs, ctx: ActionContext): Promise<
     return { actionId, status, delivery: result.delivery, ...(error ? { error } : {}), ...(after ? { after } : {}) }
   }
   // 스크롤은 늦게 먹어도 해가 없다. 드라이버가 방해받았다고 답했으면 막아 두지 않고 새 화면으로 결과를 정한다
-  const interrupted = args.action === 'scroll' && result.errorCode === 'TARGET_NOT_READY'
+  let interrupted = args.action === 'scroll' && result.errorCode === 'TARGET_NOT_READY'
   if (result.delivery === 'uncertain' && !interrupted) {
     // 드래그가 도중에 끊기면 버튼이 눌린 채 남을 수 있다. 떼지 못했으면 실행을 멈춘다
     const released =
@@ -160,6 +161,14 @@ export async function performAction(args: ActArgs, ctx: ActionContext): Promise<
   }
   store.settleAction(actionId, 'SENT', 'EXECUTED', clock.now(), { delivery: result.delivery })
 
+  // 다른 창이 덮은 순간에 보낸 스크롤도 드라이버가 보냈다고 답할 때가 있다(검증 기록 41장). 창이 비키기 전에 바로 본다
+  if (args.action === 'scroll' && run.physicalInput && !interrupted && before) {
+    const { id, bounds } = before.window
+    const spot = at ?? screenPoint(bounds, bounds)
+    const covered = spot && ctx.driver.covered?.(id, spot, { deadlineMs: QUERY_MS })
+    interrupted = (await covered?.catch(() => false)) ?? false
+  }
+
   // 드라이버의 성공 반환은 증거가 아니다. 새 관측에서 달라진 것을 확인한다
   const typed = args.action === 'type' ? { text: args.text ?? '', node: nodes[0] } : undefined
   let after: Observation | undefined
@@ -171,8 +180,10 @@ export async function performAction(args: ActArgs, ctx: ActionContext): Promise<
     }
   }
   if (!after) return settle('EXECUTED', 'UNKNOWN', 'DELIVERY_UNKNOWN')
-  const failed = settle('EXECUTED', 'FAILED', typed ? 'TEXT_MISMATCH' : undefined, after)
-  return interrupted ? { ...failed, interrupted } : failed
+  if (!interrupted) return settle('EXECUTED', 'FAILED', typed ? 'TEXT_MISMATCH' : undefined, after)
+  // 이유를 기록해 두어야 같은 조작을 되풀이한 횟수에서 뺄 수 있다. 모델에는 오류가 아니라 안내로 알린다
+  const { error: _, ...failed } = settle('EXECUTED', 'FAILED', 'TARGET_NOT_READY', after)
+  return { ...failed, interrupted }
 }
 
 function checkArgs(args: ActArgs): void {

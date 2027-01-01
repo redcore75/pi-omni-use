@@ -89,6 +89,8 @@ export interface DesktopDriver {
   openApp(targetId: string, options: ActionOptions): Promise<ActionResult>
   /** 사용자가 시작하거나 재개한 실행의 창을 맨 위로 올린다. 모델이 부르는 조작이 아니다 */
   raise(windowId: string, options: CallOptions): Promise<void>
+  /** 화면의 한 지점에서 다른 창이 이 창을 덮고 있는지. 창의 겹침 순서를 알 수 없는 환경에서는 없다 */
+  covered?(windowId: string, at: Point, options: CallOptions): Promise<boolean>
   act(windowId: string, request: ActionRequest, options: ActionOptions): Promise<ActionResult>
   releaseAll(options: CallOptions): Promise<'released' | 'unsupported'>
 }

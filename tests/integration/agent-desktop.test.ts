@@ -404,6 +404,24 @@ test('macOS와 X11에서 목록이 스크롤을 거부하면 감싼 스크롤 �
     assert.deepEqual([ok.result.delivery, ok.to], ['unverified', ['list', 'inner']])
   }
 
+  // 감싼 스크롤 영역이 없으면 스크롤할 수 있다고 알리는 상위 요소로 보낸다(Thunar)
+  const scrolls = (id: string, ...children: object[]) => ({
+    ...{ role: 'table', ref_id: id, available_actions: ['Select', 'Scroll'], children },
+  })
+  const table = await run('linux', refused, scrolls('far', scrolls('near', list)))
+  assert.deepEqual([table.result.delivery, table.to], ['unverified', ['list', 'near']])
+  const both = await run('darwin', refused, area('area', scrolls('table', list)))
+  assert.deepEqual(both.to, ['list', 'area'], '스크롤 영역이 있으면 그쪽이 먼저다')
+  const same = await run('linux', failed('AMBIGUOUS_TARGET', 'not_delivered'), scrolls('table', list, list))
+  assert.deepEqual(same.to, ['list', 'table'], '같은 행이 여럿이어도 감싼 영역이 하나면 보낸다')
+
+  // 스크롤 막대를 고르면 옆에 있는 목록으로 보낸다. 목록이 둘이면 어느 쪽인지 알 수 없다
+  const bar = { role: 'scrollbar', name: '', ref_id: 'list', bounds }
+  const beside = await run('linux', refused, { role: 'group', children: [scrolls('table'), bar] })
+  assert.deepEqual(beside.to, ['list', 'table'])
+  const unclear = await run('linux', refused, { role: 'group', children: [scrolls('a'), scrolls('b'), bar] })
+  assert.deepEqual([unclear.result.errorCode, unclear.to], ['NOT_SUPPORTED', ['list']])
+
   // 보냈을 수도 있으면 다시 보내지 않는다
   const unsure = await run('darwin', failed('ACTION_NOT_SUPPORTED', 'delivery_uncertain'), ...nested)
   assert.deepEqual([unsure.result.delivery, unsure.to], ['uncertain', ['list']])
@@ -426,6 +444,33 @@ test('releaseAll은 버튼을 떼지 못하면 성공으로 답하지 않는다'
   assert.equal(await create().releaseAll(options), 'unsupported')
   assert.equal(await create(async () => true).releaseAll(options), 'released')
   await assert.rejects(create(async () => false).releaseAll(options), { code: 'DRIVER_FAILED' })
+})
+
+test('X11에서 형제와 달리 위치가 없는 행은 화면 밖에 있는 것으로 본다', async (t) => {
+  const bounds = { x: 0, y: 0, width: 50, height: 20 }
+  const row = (id: string, more: object = {}) => ({
+    ...{ role: 'cell', name: id, ref_id: id, ...more },
+    children: [
+      { role: 'cell', name: `${id} 이름`, ref_id: `${id}-name`, ...more },
+      { role: 'statictext', name: `${id} 글자`, ...more },
+    ],
+  })
+  const button = { role: 'button', name: '위치 없는 버튼', ref_id: 'button' }
+  const tree = {
+    role: 'window',
+    children: [{ role: 'table', ref_id: 'table', bounds, children: [row('위', { bounds }), row('밖')] }, button],
+  }
+  const read = async (platform: NodeJS.Platform, root: object) => {
+    const s = setup(t, { snapshot: { ok: true, data: { complete: true, tree: root } } }, platform)
+    const { nodes, texts } = await s.driver.getTree('w-1', { deadlineMs: 5000 })
+    return [nodes.filter((n) => n.visible).map((n) => n.ref), texts]
+  }
+  assert.deepEqual(await read('linux', tree), [['table', '위', '위-name', 'button'], []])
+  // 위치를 아예 알리지 않는 앱의 요소는 숨기지 않는다
+  assert.deepEqual((await read('linux', { role: 'window', children: [row('가'), row('나')] }))[0], [
+    ...['가', '가-name', '나', '나-name'],
+  ])
+  assert.equal((await read('darwin', tree))[0]?.length, 6)
 })
 
 test('조작할 수 없는 글자를 읽되 버튼 안의 글자, 아이콘, 숨은 글자, 암호는 뺀다', async (t) => {

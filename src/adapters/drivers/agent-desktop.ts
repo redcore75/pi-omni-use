@@ -12,6 +12,7 @@ import type {
   Delivery,
   DesktopDriver,
   Place,
+  Point,
   Rect,
   Tree,
   TreeNode,
@@ -92,6 +93,8 @@ export interface DriverOptions {
   releaseMouse?(deadlineMs: number): Promise<boolean>
   /** X11에서 WM_CLASS가 맞는 창의 프로세스. 드라이버는 실행 파일 이름만 준다(드라이버 매핑 G16) */
   pidsOfClass?(wmClass: string, deadlineMs: number): Promise<Set<number>>
+  /** 다른 창이 이 지점을 덮고 있는지. macOS에만 있다 */
+  covered?(windowId: string, at: Point, deadlineMs: number): Promise<boolean>
   /** Windows의 화면 잠금. 드라이버는 알려 주지 않고 잠긴 동안에도 클릭을 보낸다(드라이버 매핑 G11) */
   screenLock?: ReadScreenLock
 }
@@ -290,6 +293,7 @@ export class AgentDesktopDriver implements DesktopDriver {
     })
     const data = isObject(all) && all.complete === true ? all : await read('-i')
     if (!isObject(data) || !isObject(data.tree)) throw new CuError('DRIVER_FAILED')
+    if (this.#o.platform === 'linux') markUndrawn(data.tree)
     const nodes: TreeNode[] = []
     this.#seen.clear()
     this.#collect(data.tree, nodes)
@@ -397,6 +401,10 @@ export class AgentDesktopDriver implements DesktopDriver {
     if (errorCode || delivery === 'not_sent') throw new CuError('TARGET_NOT_READY')
   }
 
+  async covered(windowId: string, at: Point, options: { deadlineMs: number }): Promise<boolean> {
+    return (await this.#o.covered?.(windowId, at, options.deadlineMs)) ?? false
+  }
+
   async #focus(windowId: string, options: ActionOptions): Promise<ActionResult> {
     const r = await this.#action(['focus-window', '--window-id', windowId], options)
     // 창이 앞에 와도 입력을 보낸 것은 아니어서 성공 응답에 not_delivered가 온다(1.4.1, macOS)
@@ -443,14 +451,17 @@ export class AgentDesktopDriver implements DesktopDriver {
     const send = (to: string, deadlineMs: number) =>
       this.#action(['scroll', to, '--direction', direction, '--amount', String(amount)], { ...options, deadlineMs })
     const first = await send(ref, options.deadlineMs)
-    const refused = first.delivery === 'not_sent' && first.errorCode === 'NOT_SUPPORTED'
+    const refused = first.delivery === 'not_sent' && /^(NOT_SUPPORTED|AMBIGUOUS_TARGET)$/.test(first.errorCode ?? '')
     if (this.#o.platform === 'win32' || !refused) return first
     const area = await this.#scrollArea(windowId, ref, left()).catch(() => undefined)
     if (!area || left() < MIN_SCROLL_MS) return first
     return { ...(await send(area, left())), elapsedMs: Math.round(performance.now() - from) }
   }
 
-  /** 요소를 감싼 가장 가까운 스크롤 영역. 같은 요소가 하나로 정해지지 않으면 찾지 않은 것으로 한다 */
+  /**
+   * 요소를 감싼 가장 가까운 스크롤 영역. 없으면 스크롤할 수 있다고 알리는 상위 요소다(드라이버 매핑 G23).
+   * 같은 요소가 여럿이고 영역이 하나로 정해지지 않으면 찾지 않은 것으로 한다
+   */
   async #scrollArea(windowId: string, ref: string, deadlineMs: number): Promise<string | undefined> {
     const target = this.#seen.get(ref)
     if (!target) return undefined
@@ -458,13 +469,19 @@ export class AgentDesktopDriver implements DesktopDriver {
     const args = ['snapshot', '--window-id', windowId, '--include-bounds', '--max-depth', '50']
     const data = await this.#query(args, { deadlineMs })
     const found: (string | undefined)[] = []
-    const visit = (node: Json, area?: string) => {
-      if (key(node) === key(target)) found.push(area)
-      const inside = node.role === 'scrollarea' ? str(node.ref_id) || undefined : area
-      for (const child of Array.isArray(node.children) ? node.children : []) if (isObject(child)) visit(child, inside)
+    const visit = (node: Json, area?: string, table?: string) => {
+      if (key(node) === key(target)) found.push(area ?? table)
+      const own = str(node.ref_id) || undefined
+      const inside = node.role === 'scrollarea' ? own : area
+      const children = childrenOf(node)
+      const lists = children.filter(canScroll)
+      // 스크롤 막대는 옆에 있는 목록을 움직인다
+      const beside = lists.length === 1 ? str(lists[0]?.ref_id) || undefined : undefined
+      const outer = canScroll(node) ? own : table
+      for (const child of children) visit(child, inside, child.role === 'scrollbar' ? (beside ?? outer) : outer)
     }
     if (isObject(data) && isObject(data.tree)) visit(data.tree)
-    return found.length === 1 ? found[0] : undefined
+    return new Set(found).size === 1 ? found[0] : undefined
   }
 
   #combo(keys: string): string {
@@ -488,6 +505,24 @@ export class AgentDesktopDriver implements DesktopDriver {
     if (!this.#o.releaseMouse) return 'unsupported'
     if (!(await this.#o.releaseMouse(options.deadlineMs))) throw new CuError('DRIVER_FAILED')
     return 'released'
+  }
+}
+
+const childrenOf = (node: Json): Json[] => (Array.isArray(node.children) ? node.children.filter(isObject) : [])
+
+const canScroll = (node: Json) => Array.isArray(node.available_actions) && node.available_actions.includes('Scroll')
+
+/**
+ * X11의 일부 목록은 화면 밖의 행을 숨김 표시 없이 위치만 빼고 준다(드라이버 매핑 G24).
+ * 역할이 같은 형제에는 위치가 있을 때만 화면 밖으로 본다. 위치를 아예 알리지 않는 앱이 있기 때문이다
+ */
+function markUndrawn(node: Json, outside = false): void {
+  const children = childrenOf(node)
+  const drawn = new Set(children.filter((c) => isObject(c.bounds)).map((c) => c.role))
+  for (const child of children) {
+    const hidden = !isObject(child.bounds) && (outside || drawn.has(child.role))
+    if (hidden) child.states = [...(Array.isArray(child.states) ? child.states : []), 'offscreen']
+    markUndrawn(child, hidden)
   }
 }
 

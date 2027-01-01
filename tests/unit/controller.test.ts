@@ -667,3 +667,37 @@ test('드라이버가 답하지 않은 스크롤과 방해받은 클릭은 여�
     assert.equal(result.error, 'DELIVERY_UNKNOWN', action)
   }
 })
+
+test('드라이버가 보냈다고 답해도 다른 창이 덮고 있었으면 끝으로 세지 않는다', async () => {
+  const run = async (physicalInput: boolean) => {
+    const f = await running({}, { physicalInput })
+    f.driver.onAct = () => ({ delivery: 'unverified' })
+    const scroll = async () => {
+      const { id, el } = await f.look()
+      return f.act({ action: 'scroll', observationId: id, elementId: el('저장'), direction: 'down' })
+    }
+    f.driver.isCovered = true
+    const notes = [(await scroll()).note, (await scroll()).note]
+    f.driver.isCovered = false
+    return [...notes, (await scroll()).note, (await scroll()).note]
+  }
+  const [first, second, third, fourth] = await run(true)
+  for (const note of [first, second]) assert.match(note, /interrupted/)
+  assert.match(third, /^Sent, but nothing moved/)
+  assert.match(fourth, /^Nothing moved twice/)
+  // 실제 마우스를 쓰지 않는 스크롤은 덮여 있어도 통하므로 보지 않는다
+  assert.match((await run(false))[1]!, /^Nothing moved twice/)
+})
+
+test('방해받은 스크롤은 같은 조작을 되풀이한 횟수에 넣지 않지만 끝없이 보내지는 않는다', async () => {
+  const f = await running({}, { physicalInput: true })
+  f.driver.onAct = () => ({ delivery: 'unverified' })
+  f.driver.isCovered = true
+  const results = []
+  for (let i = 0; i < 11; i += 1) {
+    const { id, el } = await f.look()
+    results.push(await f.act({ action: 'scroll', observationId: id, elementId: el('저장'), direction: 'down' }))
+  }
+  for (const r of results.slice(0, 10)) assert.match(r.note, /interrupted/)
+  assert.equal(results[10].error, 'NOT_SUPPORTED')
+})

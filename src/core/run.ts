@@ -159,7 +159,7 @@ export interface RunStore {
     more?: { delivery?: Delivery; errorCode?: string; observationId?: string; progress?: boolean },
   ): boolean
   unknownActions(runId: string): OpenAction[]
-  /** 같은 조작이 화면 변화 없이 연속으로 몇 번 있었는지 */
+  /** 같은 조작이 화면 변화 없이 연속으로 몇 번 있었는지. 방해받아 먹지 않은 것은 10번 이어질 때까지 세지 않는다 */
   repeatCount(runId: string, fingerprint: string): number
   saveCheckpoint(runId: string, checkpoint: Checkpoint, now: number): void
   latestCheckpoint(runId: string): Checkpoint | undefined

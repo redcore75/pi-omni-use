@@ -97,6 +97,10 @@ export class MockDriver implements DesktopDriver {
     return { delivery: 'unverified', elapsedMs: 1 }
   }
 
+  /** 다른 창이 덮고 있는지 */
+  isCovered = false
+  covered = async (): Promise<boolean> => this.isCovered
+
   raised: string[] = []
   onRaise: () => Promise<void> = async () => {}
 

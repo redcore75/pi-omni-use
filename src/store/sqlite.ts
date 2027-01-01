@@ -22,6 +22,9 @@ type Row = Record<string, SQLOutputValue>
 const text = (value: SQLOutputValue | undefined) => String(value ?? '')
 const num = (value: SQLOutputValue | undefined) => Number(value ?? 0)
 
+/** 방해받은 조작도 이어서 이만큼이면 되풀이로 본다 */
+const MAX_INTERRUPTED = 10
+
 export class SqliteStore implements RunStore {
   readonly #db: DatabaseSync
 
@@ -316,10 +319,13 @@ export class SqliteStore implements RunStore {
 
   repeatCount(runId: string, fingerprint: string): number {
     const rows = this.#db
-      .prepare('SELECT fingerprint, status FROM actions WHERE run_id = ? ORDER BY rowid DESC LIMIT 10')
-      .all(runId)
+      .prepare('SELECT fingerprint, status, error_code FROM actions WHERE run_id = ? ORDER BY rowid DESC LIMIT ?')
+      .all(runId, MAX_INTERRUPTED)
     const end = rows.findIndex((row) => row.fingerprint !== fingerprint || row.status === 'VERIFIED')
-    return end === -1 ? rows.length : end
+    // 계속 방해받으면 끝없이 되풀이하지 않게 모두 센다
+    if (end === -1 && rows.length === MAX_INTERRUPTED) return rows.length
+    const same = end === -1 ? rows : rows.slice(0, end)
+    return same.filter((row) => row.status !== 'FAILED' || row.error_code !== 'TARGET_NOT_READY').length
   }
 
   saveCheckpoint(runId: string, checkpoint: Checkpoint, now: number): void {

@@ -3,6 +3,7 @@ import type { DriverOptions } from './drivers/agent-desktop.ts'
 import { WindowIndicator } from './indicator.ts'
 import { MacIndicator } from './macos-indicator.ts'
 import { releaseMouse } from './macos-input.ts'
+import { coveredMac } from './macos-windows.ts'
 import { Indicator } from './windows-indicator.ts'
 import { windowsScreenLock } from './windows-session.ts'
 import { pidsOfClass, releaseMouseX11 } from './x11.ts'
@@ -11,8 +12,8 @@ import { pidsOfClass, releaseMouseX11 } from './x11.ts'
 export function osExtras(
   platform: NodeJS.Platform,
   env: NodeJS.ProcessEnv,
-): Pick<DriverOptions, 'releaseMouse' | 'pidsOfClass' | 'screenLock'> {
-  if (platform === 'darwin') return { releaseMouse }
+): Pick<DriverOptions, 'releaseMouse' | 'pidsOfClass' | 'screenLock' | 'covered'> {
+  if (platform === 'darwin') return { releaseMouse, covered: coveredMac }
   if (platform === 'linux') {
     return {
       releaseMouse: (deadlineMs) => releaseMouseX11(env, deadlineMs),
