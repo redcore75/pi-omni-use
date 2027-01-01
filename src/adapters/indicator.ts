@@ -19,7 +19,7 @@ export function startHelper(command: string, args: string[]): ChildProcess {
 export const hasEnded = (child: ChildProcess) => child.exitCode !== null || child.signalCode !== null
 
 /** 정상으로 끝났으면 true */
-export async function finished(child: ChildProcess): Promise<boolean> {
+async function finished(child: ChildProcess): Promise<boolean> {
   if (!hasEnded(child)) {
     await Promise.race([once(child, 'exit').catch(() => {}), sleep(STOP_MS, undefined, { ref: false })])
   }
@@ -48,7 +48,7 @@ export class IndicatorProcess {
       sleep(START_MS, false, { ref: false }),
     ])
     if (ready) {
-      // 이 프로세스 때문에 Pi가 끝나지 못하면 안 된다. Pi가 끝나면 입력이 닫혀 스스로 되돌리고 끝난다
+      // 이 프로세스 때문에 Pi가 끝나지 못하면 안 된다. Pi가 끝나면 입력이 닫혀 스스로 끝난다
       child.unref()
       for (const pipe of [child.stdin, child.stdout]) (pipe as unknown as Socket).unref()
     }
@@ -66,12 +66,11 @@ export class IndicatorProcess {
     await sleep(POINT_MS)
   }
 
-  /** 표시를 지운다. 커서를 되돌리지 못했으면 false */
-  async stop(): Promise<boolean> {
+  /** 표시를 지운다. 사용자의 커서는 바꾸지 않으므로 되돌릴 것이 없다 */
+  async stop(): Promise<void> {
     this.child.ref()
     this.child.stdin?.end()
     if (!(await finished(this.child))) this.child.kill()
-    return true
   }
 }
 
@@ -92,12 +91,12 @@ export class WindowIndicator implements ControlIndicator {
     // 드라이버의 창 ID는 w- 뒤에 OS의 창 번호가 붙는다
     const window = /^w-(\d+)$/.exec(windowId)?.[1]
     if (!window) return
-    // 앞의 표시가 커서를 되돌린 뒤에 켜야 새 커서가 지워지지 않는다
+    // 앞의 표시가 사라진 뒤에 켜야 두 개가 겹치지 않는다
     const current = (this.#current ??= this.#stopped.then(() => this.#start(window)))
     const indicator = await current
     if (indicator && !indicator.ended) return indicator.follow(window)
     if (indicator && this.#current === current) this.#current = undefined
-    if (!this.#warned) this.#warn('빨간 테두리와 커서를 표시하지 못했습니다. 실행은 계속합니다.')
+    if (!this.#warned) this.#warn('빨간 테두리와 화살표를 표시하지 못했습니다. 실행은 계속합니다.')
     this.#warned = true
   }
 
@@ -110,10 +109,7 @@ export class WindowIndicator implements ControlIndicator {
     const current = this.#current
     this.#current = undefined
     const stopped = this.#stopped.then(async () => {
-      const indicator = await current
-      if (indicator && !(await indicator.stop())) {
-        this.#warn('마우스 커서를 되돌리지 못했습니다. 로그아웃했다가 다시 로그인하면 돌아옵니다.')
-      }
+      await (await current)?.stop()
     })
     this.#stopped = stopped
     return stopped

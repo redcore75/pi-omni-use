@@ -92,8 +92,7 @@ async function main(): Promise<number> {
   })
   try {
     console.log(`"${LAYOUT.title}"을 띄우고 그 창만 조작합니다. 멈추려면 그 창을 닫거나 여기서 Ctrl+C를 누르세요.`)
-    if (WINDOWS)
-      console.log('빨간 테두리와 빨간 마우스 커서가 보이는 동안이 제어 중입니다. 끝나면 원래대로 돌아옵니다.')
+    if (WINDOWS) console.log('빨간 테두리가 보이는 동안이 제어 중입니다.')
     if (values.headed)
       console.log('실제 마우스와 키보드도 움직입니다. 저장하지 않은 문서를 닫고, 끝날 때까지 만지지 마세요.')
     else if (!values.lock && !values.elevated)
@@ -181,7 +180,7 @@ async function trial(
         const [shown] = await driver.listWindows(TARGET, query)
         if (shown) indicator = await MacIndicator.start(shown.id.replace(/^w-/, ''))
       }
-      if (!indicator) console.log('빨간 테두리와 커서를 표시하지 못했습니다. 시험은 계속합니다.')
+      if (!indicator) console.log('빨간 테두리를 표시하지 못했습니다. 시험은 계속합니다.')
     }
     const t: Trial = {
       driver,
@@ -198,9 +197,7 @@ async function trial(
     if (closed) console.log('시험 창이 닫혀 중간에 끝났습니다. 나머지 항목은 실행하지 않았습니다.')
     return closed || findings.some((f) => f.result === 'fail') ? 1 : 0
   } finally {
-    if (indicator && !(await indicator.stop())) {
-      console.log('마우스 커서를 되돌리지 못했습니다. 로그아웃했다가 다시 로그인하면 돌아옵니다.')
-    }
+    await indicator?.stop()
     await window?.close()
     rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 })
   }

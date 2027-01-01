@@ -1,10 +1,10 @@
-// Shows which window is being controlled on macOS: a red frame around it and a red arrow that follows the mouse.
+// Shows which window is being controlled on macOS: a red frame around it and a red arrow where it acts.
 // Run by /usr/bin/osascript (JavaScript for Automation), not by Node.js, so no Xcode is needed.
 // In the ObjC bridge a method without arguments is called just by naming it: `win.orderFrontRegardless`.
 //
 // Each line on stdin is the number of the window to follow from then on, or "x y" to point at that place on screen.
 // Prints "ready" after the first window and ends when stdin closes, which also happens when the parent dies.
-// Nothing outlives this process: its windows go with it and the user's own cursor is never changed.
+// Nothing outlives this process: its windows go with it. The user's own cursor is left alone, so only the agent's arrow is red.
 // The argument "hidden" prepares everything but shows nothing. Used by automated tests.
 /* global ObjC, $ */
 ObjC.import('stdlib')
@@ -146,10 +146,8 @@ function run(argv) {
   // Accessory: no Dock icon and the controlled app stays in front.
   app.setActivationPolicy(1)
 
-  const image = arrowImage()
   const frame = [0, 1, 2, 3].map(() => overlay($.NSColor.redColor))
-  const cursor = arrowWindow(image)
-  const pointer = arrowWindow(image)
+  const pointer = arrowWindow(arrowImage())
   let { base, screens } = readScreens()
 
   const put = (win, { x, y, width, height }) => {
@@ -171,7 +169,6 @@ function run(argv) {
   let shown = ''
   let nextLook = 0
   let movedAt = 0
-  let cursorAt = ''
   let pointed
   let glide
 
@@ -194,14 +191,6 @@ function run(argv) {
     nextLook = now + (now - movedAt < 1000 ? 50 : 200)
   }
 
-  const followMouse = () => {
-    const at = mouse()
-    const key = `${at.x} ${at.y}`
-    if (key === cursorAt) return
-    cursorAt = key
-    putArrow(cursor, at)
-  }
-
   const movePointer = (now) => {
     if (!glide) return
     const t = Math.min(1, (now - glide.since) / GLIDE_MS)
@@ -215,7 +204,6 @@ function run(argv) {
     if (target === undefined) return
     const now = Date.now()
     followWindow(now)
-    followMouse()
     movePointer(now)
     if (ready) return
     // Tests must notice when the window list cannot be read. Users must hear that nothing is shown.

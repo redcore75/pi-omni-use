@@ -57,6 +57,6 @@ test('macOS 빨간 표시를 켜고 옮기고 끈다', { skip }, async () => {
   indicator.follow('1')
   await indicator.point({ x: 1, y: 1 })
   assert.equal(indicator.ended, false)
-  assert.equal(await indicator.stop(), true)
+  await indicator.stop()
   assert.equal(indicator.ended, true)
 })

@@ -4,7 +4,7 @@ import { IndicatorProcess, startHelper } from './indicator.ts'
 export const OSASCRIPT = '/usr/bin/osascript'
 export const SCRIPT = fileURLToPath(new URL('./macos-indicator.js', import.meta.url))
 
-/** 제어 중임을 알리는 빨간 테두리와 마우스를 따라다니는 빨간 화살표. 바꾼 것이 없어 되돌릴 것도 없다 */
+/** 제어 중임을 알리는 빨간 테두리와 조작할 자리를 가리키는 빨간 화살표 */
 export class MacIndicator extends IndicatorProcess {
   /** 표시하지 못하면 undefined */
   static async start(window: string, options: { hidden?: boolean } = {}): Promise<MacIndicator | undefined> {

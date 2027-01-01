@@ -1,4 +1,5 @@
-# Shows which window is being controlled: a red frame around it and a red mouse cursor.
+# Shows which window is being controlled: a red frame around it and a red arrow where it acts.
+# The user's own cursor is left alone, so only the agent's arrow is red.
 # ASCII only: Windows PowerShell 5.1 misreads UTF-8 scripts without BOM.
 # Prints "ready" and keeps running until stdin closes, which also happens when the parent dies.
 # Each line on stdin is the handle of the window to follow from then on, or "x y" to point at that place on screen.
@@ -7,31 +8,14 @@ param(
   [int]$Id,
   # Handle of the window followed first, instead of Id.
   [long]$Window,
-  # Only puts the user's own cursors back.
-  [switch]$Restore,
-  # Waits for this process to end, then puts the user's own cursors back.
-  [int]$Guard,
-  # Prepares everything but shows nothing and keeps the cursors. Used by automated tests.
+  # Prepares everything but shows nothing. Used by automated tests.
   [switch]$Hidden
 )
 $ErrorActionPreference = 'Stop'
 
-# Node.js kills this process together with itself, so the cleanup below may never run.
-# A process started from here is not killed. It is up before the cursor changes or soon after.
-if ($Guard) {
-  Add-Type -Namespace Native -Name Cursors -MemberDefinition '[DllImport("user32.dll")] public static extern bool SystemParametersInfo(uint action, uint a, IntPtr b, uint flags);'
-  try { [Diagnostics.Process]::GetProcessById($Guard).WaitForExit() } catch { }
-  if ([Native.Cursors]::SystemParametersInfo(0x57, 0, [IntPtr]::Zero, 0)) { exit 0 } else { exit 1 }
-}
-if (-not $Hidden -and -not $Restore) {
-  Start-Process -FilePath (Get-Process -Id $PID).Path -WindowStyle Hidden -ArgumentList @(
-    '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', "`"$PSCommandPath`"", '-Guard', $PID)
-}
-
 Add-Type -ReferencedAssemblies System.Windows.Forms, System.Drawing @'
 using System;
 using System.Drawing;
-using System.Drawing.Drawing2D;
 using System.Runtime.InteropServices;
 using System.Threading;
 using System.Windows.Forms;
@@ -194,55 +178,6 @@ public class Pointer : Form {
   }
 }
 
-public static class RedCursor {
-  [StructLayout(LayoutKind.Sequential)] struct ICONINFO { public bool Icon; public int X, Y; public IntPtr Mask, Color; }
-  [DllImport("user32.dll")] static extern bool GetIconInfo(IntPtr h, out ICONINFO info);
-  [DllImport("user32.dll", SetLastError = true)] static extern IntPtr CreateIconIndirect(ref ICONINFO info);
-  [DllImport("user32.dll")] static extern bool DestroyIcon(IntPtr h);
-  [DllImport("gdi32.dll")] static extern bool DeleteObject(IntPtr h);
-  [DllImport("user32.dll")] static extern IntPtr CopyIcon(IntPtr h);
-  [DllImport("user32.dll")] static extern bool SetSystemCursor(IntPtr h, int id);
-  [DllImport("user32.dll")] static extern bool SystemParametersInfo(uint action, uint a, IntPtr b, uint flags);
-  [DllImport("user32.dll")] static extern int GetSystemMetrics(int index);
-  static readonly int[] Ids = { 32512, 32513, 32514, 32515, 32516, 32642, 32643, 32644, 32645, 32646, 32648, 32649, 32650 };
-
-  // One and a half times the normal size. The tip is the hot spot.
-  public static IntPtr Create() {
-    int size = GetSystemMetrics(13) * 3 / 2;
-    float k = size / 32f;
-    PointF[] arrow = { new PointF(1, 1), new PointF(1, 24), new PointF(6.5f, 19), new PointF(10.5f, 28),
-      new PointF(14.5f, 26), new PointF(10.5f, 17.5f), new PointF(18, 17.5f) };
-    for (int i = 0; i < arrow.Length; i++) arrow[i] = new PointF(arrow[i].X * k, arrow[i].Y * k);
-    using (Bitmap image = new Bitmap(size, size))
-    using (Graphics g = Graphics.FromImage(image))
-    using (Pen edge = new Pen(Color.White, k * 1.5f)) {
-      g.SmoothingMode = SmoothingMode.AntiAlias;
-      edge.LineJoin = LineJoin.Round;
-      g.FillPolygon(Brushes.Red, arrow);
-      g.DrawPolygon(edge, arrow);
-      IntPtr icon = image.GetHicon();
-      ICONINFO info;
-      GetIconInfo(icon, out info);
-      info.Icon = false;
-      info.X = info.Y = (int)k;
-      IntPtr cursor = CreateIconIndirect(ref info);
-      DeleteObject(info.Mask);
-      DeleteObject(info.Color);
-      DestroyIcon(icon);
-      if (cursor == IntPtr.Zero) throw new Exception("cursor");
-      return cursor;
-    }
-  }
-
-  // Lasts until Restore or sign-out and is not saved in the user's settings.
-  public static void Apply(IntPtr cursor) {
-    // SetSystemCursor takes ownership, so each one needs its own copy.
-    foreach (int id in Ids) if (!SetSystemCursor(CopyIcon(cursor), id)) throw new Exception("cursor " + id);
-  }
-
-  public static bool Restore() { return SystemParametersInfo(0x57, 0, IntPtr.Zero, 0); }
-}
-
 public static class ParentLink {
   public static volatile bool Gone;
   static long target;
@@ -274,26 +209,20 @@ public static class Dpi {
 }
 '@
 
-if ($Restore) { if ([RedCursor]::Restore()) { exit 0 } else { exit 1 } }
-
 # Physical pixels everywhere. Must run before the first window is created.
 [void][Dpi]::SetProcessDpiAwarenessContext([IntPtr](-4))
 [ParentLink]::Watch()
 $frame = New-Object Frame
 [void]$frame.Handle
-$cursor = [RedCursor]::Create()
 $target = [IntPtr]::Zero
 if (-not $Hidden) {
   $target = if ($Window) { [IntPtr]$Window } else { (Get-Process -Id $Id).MainWindowHandle }
   if ($target -eq [IntPtr]::Zero) { throw 'no window' }
 }
-$restored = $true
 try {
-  if (-not $Hidden) { $frame.Follow($target); [RedCursor]::Apply($cursor) }
+  if (-not $Hidden) { $frame.Follow($target) }
   [Console]::Out.WriteLine('ready')
   $frame.Run($target)
 } finally {
-  if (-not $Hidden) { $restored = [RedCursor]::Restore() }
   $frame.Dispose()
 }
-if (-not $restored) { exit 1 }

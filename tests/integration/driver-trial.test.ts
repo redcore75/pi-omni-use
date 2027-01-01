@@ -389,7 +389,7 @@ test(
 )
 
 test(
-  '제어 중 표시를 화면과 커서를 바꾸지 않고 준비하고 끝낸다',
+  '제어 중 표시를 화면에 보이지 않게 준비하고 끝낸다',
   { skip: process.platform !== 'win32' && 'Windows 전용' },
   async () => {
     const indicator = await Indicator.start({ pid: process.pid }, { hidden: true })
@@ -397,6 +397,6 @@ test(
     indicator.follow('0')
     await indicator.point({ x: 1, y: 1 })
     assert.equal(indicator.ended, false)
-    assert.equal(await indicator.stop(), true)
+    await indicator.stop()
   },
 )
