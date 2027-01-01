@@ -317,7 +317,8 @@ export class AgentDesktopDriver implements DesktopDriver {
       return { delivery: 'not_sent', errorCode: 'POLICY_DENIED', elapsedMs: 0 }
     }
     const activate = options.physicalInput ? ['--activate'] : []
-    return this.#action(['launch', '--app', app, ...activate, '--timeout', String(options.deadlineMs - 1000)], options)
+    const args = ['launch', '--app', app, ...activate, '--timeout', String(options.deadlineMs - 1000)]
+    return doneWithoutInput(await this.#action(args, options))
   }
 
   act(windowId: string, request: ActionRequest, options: ActionOptions): Promise<ActionResult> {
@@ -366,9 +367,7 @@ export class AgentDesktopDriver implements DesktopDriver {
   }
 
   async #focus(windowId: string, options: ActionOptions): Promise<ActionResult> {
-    const r = await this.#action(['focus-window', '--window-id', windowId], options)
-    // 창이 앞에 와도 입력을 보낸 것은 아니어서 성공 응답에 not_delivered가 온다(1.4.1, macOS)
-    return r.delivery === 'not_sent' && !r.errorCode ? { ...r, delivery: 'unverified' } : r
+    return doneWithoutInput(await this.#action(['focus-window', '--window-id', windowId], options))
   }
 
   /**
@@ -453,6 +452,13 @@ export class AgentDesktopDriver implements DesktopDriver {
     return 'released'
   }
 }
+
+/**
+ * 창이 앞에 왔거나 앱이 이미 켜져 있으면 입력을 보낸 것이 아니어서 성공 응답에도 not_delivered가 온다(1.4.1, macOS).
+ * 그대로 두면 드라이버 고장으로 보고 실행을 멈춘다
+ */
+const doneWithoutInput = (r: ActionResult): ActionResult =>
+  r.delivery === 'not_sent' && !r.errorCode ? { ...r, delivery: 'unverified' } : r
 
 const locked = (from: number): ActionResult => ({
   delivery: 'not_sent',

@@ -1,9 +1,9 @@
 /**
- * 모델 없이 제품의 controller를 실제 드라이버와 시험 창에 연결해 시나리오(T02, T03, T14, T27, T28)를 확인한다. Windows 전용.
+ * 모델 없이 제품의 controller를 실제 드라이버와 시험 창에 연결해 시나리오(T02, T03, T14, T27, T28)를 확인한다. Windows와 macOS 전용.
  * 실행: node scripts/spike/driver/product.ts
  */
 import { createHash, randomUUID } from 'node:crypto'
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
@@ -14,11 +14,12 @@ import { Controller } from '../../../src/core/controller.ts'
 import type { ActionRequest } from '../../../src/core/ports.ts'
 import { loadConfig } from '../../../src/schemas/config.ts'
 import { SqliteStore } from '../../../src/store/sqlite.ts'
-import { LAYOUT, POWERSHELL, TrialWindow } from './window.ts'
+import { BUNDLE_ID, LAYOUT, POWERSHELL, TrialWindow } from './window.ts'
 
-if (process.platform !== 'win32') throw new Error('Windows에서만 실행합니다.')
+const MAC = process.platform === 'darwin'
+if (!MAC && process.platform !== 'win32') throw new Error('Windows와 macOS에서만 실행합니다.')
 
-const dir = mkdtempSync(join(tmpdir(), 'omni-product-'))
+const dir = realpathSync(mkdtempSync(join(tmpdir(), 'omni-product-')))
 /** 이름의 일부를 주면 그 시험만 한다 */
 const only = process.argv[2]
 const openWindow = (name: string) => {
@@ -26,7 +27,8 @@ const openWindow = (name: string) => {
   return new TrialWindow(join(dir, name))
 }
 let bench = openWindow('w1')
-const config = loadConfig({ targets: [{ id: 'app', kind: 'desktop', app: { windows: { path: POWERSHELL } } }] })
+const app = { windows: { path: POWERSHELL }, macos: { bundleId: BUNDLE_ID } }
+const config = loadConfig({ targets: [{ id: 'app', kind: 'desktop', app }] })
 const real = new AgentDesktopDriver({
   command: bundledDriver(),
   home: join(dir, 'driver'),
@@ -149,8 +151,10 @@ try {
     await bench.command('swap-other')
     const old = await act({ action: 'click', observationId: first.id, elementId: first.el('확인') })
     const next = await look(false)
+    // macOS는 긴 목록 때문에 구조를 일부만 읽어, 못 찾은 요소를 없어졌다고 단정하지 않는다
+    const gone = first.seen.complete ? 'STALE_OBSERVATION' : 'OBSERVATION_INCOMPLETE'
     return {
-      오류: [old.error, 'STALE_OBSERVATION'],
+      오류: [old.error, gone],
       전달: [old.delivery, 'not_sent'],
       누른수: [await clicks(), 0],
       전체요소: first.seen.elements.length,
@@ -217,10 +221,12 @@ try {
   await check('T14 허용하지 않은 조작', false, async ({ look, act }) => {
     const v = await look()
     // Windows는 암호란의 이름을 빼고 답한다(G10)
-    const field = v.seen.elements.find((e: { role: string; label: string }) => e.role === 'textfield' && !e.label)
+    const field = v.seen.elements.find(
+      (e: { role: string; label: string }) => e.role === 'textfield' && e.label === (MAC ? '암호' : ''),
+    )
     const secure = await act({ action: 'type', observationId: v.id, elementId: field?.id ?? '없음', text: 'x' })
     const other = await act({ action: 'open_app', appId: 'notepad' })
-    const key = await act({ action: 'key', observationId: (await look()).id, keys: 'alt+f4' })
+    const key = await act({ action: 'key', observationId: (await look()).id, keys: MAC ? 'cmd+q' : 'alt+f4' })
     const w = await look()
     const secret = '시험비밀값7391'
     await act({ action: 'type', observationId: w.id, elementId: w.el('이름'), text: secret })

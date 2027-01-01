@@ -70,6 +70,8 @@ final class Trial: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTableVie
   var drops = 0
   var doubleClicks = 0
   var coverClicks = 0
+  var limited = false
+  var late = false
   let firstSource = TISCopyCurrentKeyboardInputSource().takeRetainedValue()
   var sourceChanged = false
 
@@ -84,6 +86,8 @@ final class Trial: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTableVie
     window.title = layout.title
     window.isReleasedWhenClosed = false
     window.delegate = self
+    // 창 높이를 줄이면 아래쪽이 잘리게 한다
+    area.autoresizingMask = [.minYMargin]
     window.contentView?.addSubview(area)
     for item in layout.items { add(item) }
     addMarks()
@@ -175,6 +179,10 @@ final class Trial: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTableVie
     let id = sender.identifier?.rawValue ?? ""
     clicks[id, default: 0] += 1
     if id == "slow" { Thread.sleep(forTimeInterval: 4) }
+    if id == "save" && late {
+      late = false
+      DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [self] in swap(label("saveAs")) }
+    }
   }
 
   @objc func doubleClicked() { doubleClicks += 1 }
@@ -273,6 +281,15 @@ final class Trial: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTableVie
     cover = nil
   }
 
+  /// 왼쪽 위를 그대로 두고 내용의 높이만 바꾼다
+  func resize(_ height: CGFloat) {
+    let top = window.frame.maxY
+    var frame = window.frameRect(
+      forContentRect: NSRect(x: 0, y: 0, width: layout.width + margin * 2, height: height + margin * 2))
+    frame.origin = NSPoint(x: window.frame.minX, y: top - frame.height)
+    window.setFrame(frame, display: true)
+  }
+
   func label(_ id: String) -> String { layout.items.first { $0.id == id }?.text ?? "" }
 
   /// 돌려준 조건이 맞을 때 명령을 끝난 것으로 적는다
@@ -282,12 +299,20 @@ final class Trial: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTableVie
       removeCover()
       if window.isMiniaturized { window.deminiaturize(nil) }
       swap(label("swap"))
+      (limited, late) = (false, false)
+      resize(layout.height)
       (clicks, keys, drops, doubleClicks, coverClicks) = ([:], [], 0, 0, 0)
       self.name.stringValue = ""
       body.string = ""
       table.deselectAll(nil)
       table.scrollRowToVisible(0)
       return { [self] in hidden || (window.isVisible && !window.isMiniaturized) }
+    // 제품 시나리오(product.ts)의 상황. X11에는 없다
+    case "duplicate": swap(label("save"))
+    case "limit": limited = true
+    case "late": late = true
+    // 아래 여백까지 줄여 놓기 버튼의 중간에서 자른다
+    case "shrink": resize(layout.height - 150)
     case "swap-same": swap(label("swap"))
     case "swap-other": swap(label("saveAs"))
     case "minimize":
@@ -328,6 +353,7 @@ final class Trial: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTableVie
 
   func step() {
     if getppid() != parentPid { close() }
+    if limited && name.stringValue.count > 3 { name.stringValue = String(name.stringValue.prefix(3)) }
     if let current = waiting {
       if current.done() {
         command = current.id

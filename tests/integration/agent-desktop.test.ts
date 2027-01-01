@@ -336,6 +336,15 @@ test('창 활성화의 성공 응답은 not_delivered여도 보내지 않은 것
   assert.deepEqual([bad.delivery, bad.errorCode], ['not_sent', 'STALE_OBSERVATION'])
 })
 
+test('이미 켜진 앱을 여는 성공 응답은 not_delivered여도 보내지 않은 것으로 보지 않는다', async (t) => {
+  const open = (reply: object) =>
+    setup(t, { launch: reply }).driver.openApp('app', { requestId: 'r', physicalInput: false, deadlineMs: 5000 })
+  const running = await open(sent('not_delivered'))
+  assert.deepEqual([running.delivery, running.errorCode], ['unverified', undefined])
+  const missing = await open(failed('APP_NOT_FOUND'))
+  assert.deepEqual([missing.delivery, missing.errorCode], ['not_sent', 'STALE_OBSERVATION'])
+})
+
 test('창 올리기는 한 번만 요청하고, 드라이버가 거부하면 알린다', async (t) => {
   const good = setup(t, { 'focus-window': { ok: true, data: { disposition: { delivery: 'not_delivered' } } } })
   await good.driver.raise('w-1', { deadlineMs: 5000 })
