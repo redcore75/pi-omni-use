@@ -35,6 +35,8 @@ export interface TreeNode {
   visible: boolean
   /** 암호 입력란. 값을 읽거나 쓰지 않는다 */
   secure?: boolean
+  /** 이름 있는 목록 행 안의 칸. 자리가 모자라면 행보다 나중에 보낸다 */
+  inRow?: boolean
   bounds?: Rect
 }
 

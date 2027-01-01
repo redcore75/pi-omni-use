@@ -23,12 +23,16 @@ export function rectOf(value: unknown, unit: Rect['unit']): Rect | undefined {
   return { x: Number(x), y: Number(y), width: Number(width), height: Number(height), unit }
 }
 
+/** 이름이 있으면 안의 칸보다 먼저 알릴 목록의 행 */
+const isRow = (node: Json) => /^(option|listitem|row|treeitem)$/.test(str(node.role)) && str(node.name).trim() !== ''
+
 /** 조작할 수 있는 요소. seen은 참조에서 드라이버의 원래 값을 찾는 표다 */
 export function nodesIn(tree: Json, unit: Rect['unit']): { nodes: TreeNode[]; seen: Map<string, Json> } {
   const nodes: TreeNode[] = []
   const seen = new Map<string, Json>()
-  const visit = (node: Json) => {
+  const visit = (node: Json, inRow: boolean) => {
     const ref = str(node.ref_id)
+    const row = isRow(node)
     const bounds = rectOf(node.bounds, unit)
     if (ref) {
       seen.set(ref, node)
@@ -42,11 +46,13 @@ export function nodesIn(tree: Json, unit: Rect['unit']): { nodes: TreeNode[]; se
         ...(typeof node.value === 'string' ? { value: node.value } : {}),
         ...(bounds ? { bounds } : {}),
         ...(isSecure(node) ? { secure: true } : {}),
+        // 트리의 하위 항목도 행이다
+        ...(inRow && !row ? { inRow: true } : {}),
       })
     }
-    childrenOf(node).forEach(visit)
+    for (const child of childrenOf(node)) visit(child, inRow || row)
   }
-  visit(tree)
+  visit(tree, false)
   return { nodes, seen }
 }
 

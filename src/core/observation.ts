@@ -18,6 +18,8 @@ export interface Observation {
   complete: boolean
   nodes: Map<string, TreeNode>
   elements: Element[]
+  /** 이름 있는 행 안에 든 요소의 ID */
+  cells: ReadonlySet<string>
   texts: string[]
   /** 화면이 같은지 비교하는 값 */
   signature: string
@@ -93,6 +95,7 @@ export class ObservationTracker {
     const seen = new Map<string, number>()
     const nodes = new Map<string, TreeNode>()
     const elements: Element[] = []
+    const cells = new Set<string>()
     for (const node of tree.nodes) {
       if (!node.visible) continue
       const base = identity(node)
@@ -100,6 +103,7 @@ export class ObservationTracker {
       seen.set(base, ordinal + 1)
       const id = this.#elementId(`${window.id}|${ordinal}|${base}`)
       nodes.set(id, node)
+      if (node.inRow) cells.add(id)
       elements.push({
         id,
         role: node.role,
@@ -122,6 +126,7 @@ export class ObservationTracker {
       complete: tree.complete,
       nodes,
       elements,
+      cells,
       texts,
       signature: JSON.stringify([window.id, window.title, elements, texts]),
       sameAs: new Set(sameAs),
@@ -174,7 +179,12 @@ export class ObservationTracker {
     }
 
     const texts = this.#fitTexts(observation.texts)
-    const chosen = this.#fit({ ...head, ...texts }, 'elements', prioritize(elements, fresh), this.#limits.maxBytes)
+    const chosen = this.#fit(
+      { ...head, ...texts },
+      'elements',
+      prioritize(elements, fresh, observation.cells),
+      this.#limits.maxBytes,
+    )
     this.#told = new Set(chosen.items.map((e) => e.id))
     this.#deltas = 0
     // 화면에 있는 순서가 뜻을 가지므로 고른 뒤에는 원래 순서로 보낸다
@@ -185,7 +195,7 @@ export class ObservationTracker {
   /** 모델에 알려 준 요소를 기준으로 달라진 것만 만든다. 제한을 넘으면 없다 */
   #delta(
     head: object,
-    { elements, texts }: Observation,
+    { elements, cells, texts }: Observation,
     fresh: ReadonlySet<string>,
     old: { elements: ReadonlyMap<string, Element> | undefined; texts: string[] },
   ): Record<string, unknown> | undefined {
@@ -209,7 +219,7 @@ export class ObservationTracker {
     const room = max - (this.#told.size - removed.length)
     const count = Math.min(max, Math.max(room, unknown.filter((e) => wanted.has(e.id)).length))
     const added = new Set(
-      prioritize(unknown, wanted)
+      prioritize(unknown, wanted, cells)
         .slice(0, count)
         .map((e) => e.id),
     )

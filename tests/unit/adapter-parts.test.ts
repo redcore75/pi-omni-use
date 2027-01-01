@@ -3,6 +3,7 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSyn
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
+import { nodesIn } from '../../src/adapters/drivers/agent-desktop-tree.ts'
 import { pngSize } from '../../src/adapters/png.ts'
 import { isSensitiveApp } from '../../src/adapters/sensitive-apps.ts'
 import { checkApp, diagnose, type DoctorInput, formatChecks } from '../../src/cli/doctor.ts'
@@ -157,4 +158,22 @@ test('T07 doctor는 등록한 앱의 창을 읽어 권한 문제를 구분하고
   driver.windows = []
   assert.equal(await state(), 'closed')
   assert.equal(driver.sent.length, 0)
+})
+
+test('이름 있는 행 안의 칸만 행 안에 있다고 표시한다', () => {
+  const cell = (ref_id: string) => ({ ref_id, role: 'textfield', name: '이름' })
+  const tree = {
+    role: 'window',
+    children: [
+      cell('밖'),
+      { ref_id: '행', role: 'option', name: '파일', children: [{ role: 'group', children: [cell('칸')] }] },
+      { ref_id: '이름 없는 행', role: 'row', children: [cell('이름 없는 행의 칸')] },
+      { ref_id: '상위', role: 'treeitem', name: '폴더', children: [{ ref_id: '하위', role: 'treeitem', name: '안' }] },
+    ],
+  }
+  const { nodes } = nodesIn(tree, 'pixel')
+  assert.deepEqual(
+    nodes.filter((n) => n.inRow).map((n) => n.ref),
+    ['칸'],
+  )
 })

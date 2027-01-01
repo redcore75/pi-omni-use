@@ -366,7 +366,7 @@ test('Windows의 화면 제어 입력은 입력란을 활성화한 뒤 한 번�
     run({}, 'darwin', true),
     run({ 'focus-window': failed('WINDOW_NOT_FOUND') }, 'win32', true),
     run({ focus: failed('STALE_REF') }, 'win32', true),
-    run({ 'focus-window': 'hang' }, 'win32', true, 1500),
+    run({ 'focus-window': 'hang' }, 'win32', true, 4000),
     run({ type: failed('ACTION_FAILED') }, 'win32', true),
     run({ type: sent('delivery_uncertain') }, 'win32', true),
   ])

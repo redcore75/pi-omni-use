@@ -169,3 +169,19 @@ test('자리가 모자라면 이름 없는 요소와 쓸 수 없는 요소부터
   driver.nodes = [button(''), button('꺼짐', { enabled: false }), button('1'), button('2')]
   assert.deepEqual(labels(await observe(), 'elements'), ['1', '2'])
 })
+
+test('행 안의 칸이 행과 함께 바뀌어도 마지막 행까지 보낸다', async () => {
+  const { driver, observe } = setup({ maxElements: 50 })
+  const files = (from: number) =>
+    Array.from({ length: 31 }, (_, i) => `보고서_${from + i}.txt`).flatMap((name) => [
+      button(name, { role: 'option', value: name }),
+      button('이름', { role: 'textfield', value: name, inRow: true }),
+      button('수정한 날짜', { role: 'textfield', value: `${name}의 날짜`, inRow: true }),
+    ])
+  driver.nodes = [...toolbar, ...files(1000)]
+  await observe()
+  driver.nodes = [...toolbar, ...files(2000)]
+  const scrolled = await observe()
+  const rows = (scrolled.elements as Element[]).filter((e) => e.role === 'option')
+  assert.deepEqual([rows.length, rows.at(-1)?.label, scrolled.truncated], [31, '보고서_2030.txt', true])
+})
