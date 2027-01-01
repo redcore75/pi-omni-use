@@ -97,6 +97,14 @@ export class MockDriver implements DesktopDriver {
     return { delivery: 'unverified', elapsedMs: 1 }
   }
 
+  raised: string[] = []
+  onRaise: () => Promise<void> = async () => {}
+
+  raise(windowId: string): Promise<void> {
+    this.raised.push(windowId)
+    return this.onRaise()
+  }
+
   async act(_windowId: string, request: ActionRequest, options: ActionOptions): Promise<ActionResult> {
     const physical = (await this.capabilities()).actions[request.kind] === 'physical'
     if (physical && !options.physicalInput) {

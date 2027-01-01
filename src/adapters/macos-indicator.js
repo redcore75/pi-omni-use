@@ -14,7 +14,11 @@ ObjC.import('CoreGraphics')
 const EDGE = 6
 const ARROW = 48
 const GLIDE_MS = 300
-const TICK_SECONDS = 0.03
+// Fast only while something moves or a mouse button is down, because that is how windows are dragged.
+const FAST_SECONDS = 1 / 120
+const IDLE_SECONDS = 0.05
+const SETTLE_MS = 300
+const ORDER_MS = 100
 // The tip of the arrow is at the top left of a 32 x 32 square.
 const SHAPE = [
   [1, 1],
@@ -72,13 +76,13 @@ function windowList(option, id) {
   return Array.isArray(list) ? list : ObjC.deepUnwrap(ObjC.castRefToObject(ref))
 }
 
-// Where the window is, or undefined when it is closed, minimized or on another space. Titles are never read.
-function windowBounds(id) {
+// Where the window is and its level, or undefined when it is closed, minimized or on another space. Titles are never read.
+function windowPlace(id) {
   // 8 is kCGWindowListOptionIncludingWindow.
   const found = (windowList(8, id) || []).find((w) => w.kCGWindowNumber === id)
   if (!found || !found.kCGWindowIsOnscreen) return undefined
   const { X, Y, Width, Height } = found.kCGWindowBounds
-  return { x: X, y: Y, width: Width, height: Height }
+  return { bounds: { x: X, y: Y, width: Width, height: Height }, level: found.kCGWindowLayer }
 }
 
 function readScreens() {
@@ -104,8 +108,6 @@ function overlay(color) {
   win.hasShadow = false
   // Lets clicks through.
   win.ignoresMouseEvents = true
-  // Above the menu bar.
-  win.level = 25
   // All spaces, stationary, not in the window cycle, also over full screen apps.
   win.collectionBehavior = 1 | 16 | 64 | 256
   // Keeps it out of captures where macOS still honors that.
@@ -150,9 +152,13 @@ function run(argv) {
   const pointer = arrowWindow(arrowImage())
   let { base, screens } = readScreens()
 
-  const put = (win, { x, y, width, height }) => {
+  const put = (win, { x, y, width, height }) =>
     win.setFrameDisplay($.NSMakeRect(x, base - y - height, width, height), true)
-    if (!hidden) win.orderFrontRegardless
+  // Right above the target and never higher, so whatever covers the target covers these too. 1 is NSWindowAbove.
+  const attach = (win) => {
+    if (hidden) return
+    if (Number(win.level) !== level) win.level = level
+    win.orderWindowRelativeTo(1, target)
   }
   const away = (win) => win.orderOut($())
   // Two points away, so the place itself is never covered when something checks what is on top there.
@@ -167,28 +173,38 @@ function run(argv) {
   let target
   let ready = false
   let shown = ''
-  let nextLook = 0
   let movedAt = 0
+  let orderedAt = 0
+  let timer
+  let pace = 0
+  let level = 0
+  let pointing = false
   let pointed
   let glide
 
   const followWindow = (now) => {
-    if (now < nextLook) return
-    const bounds = hidden ? { x: 10, y: 10, width: 200, height: 100 } : windowBounds(target)
+    const place = hidden ? { bounds: { x: 10, y: 10, width: 200, height: 100 }, level: 0 } : windowPlace(target)
+    const bounds = place && place.bounds
     const key = bounds ? JSON.stringify(bounds) : ''
+    const before = shown
     if (key !== shown) {
       shown = key
       movedAt = now
       // The place it points at has moved with the window.
       glide = pointed = undefined
+      pointing = false
       away(pointer)
       if (bounds) {
         ;({ base, screens } = readScreens())
         sides(outerFrame(bounds, screens)).forEach((side, i) => put(frame[i], side))
       } else frame.forEach(away)
     }
-    // Looks often only while the window is moving.
-    nextLook = now + (now - movedAt < 1000 ? 50 : 200)
+    if (place && (key !== before || now - orderedAt >= ORDER_MS)) {
+      orderedAt = now
+      level = place.level
+      frame.forEach(attach)
+      if (pointing) attach(pointer)
+    }
   }
 
   const movePointer = (now) => {
@@ -197,7 +213,16 @@ function run(argv) {
     const k = t * (2 - t)
     const { from, to } = glide
     putArrow(pointer, { x: from.x + (to.x - from.x) * k, y: from.y + (to.y - from.y) * k })
+    if (!pointing) attach(pointer)
+    pointing = true
     if (t >= 1) glide = undefined
+  }
+
+  const setPace = (seconds) => {
+    if (seconds === pace) return
+    pace = seconds
+    if (timer) timer.invalidate
+    timer = $.NSTimer.scheduledTimerWithTimeIntervalTargetSelectorUserInfoRepeats(seconds, events, 'tick:', $(), true)
   }
 
   const tick = () => {
@@ -205,6 +230,8 @@ function run(argv) {
     const now = Date.now()
     followWindow(now)
     movePointer(now)
+    const busy = glide || now - movedAt < SETTLE_MS || Number($.NSEvent.pressedMouseButtons)
+    setPace(busy ? FAST_SECONDS : IDLE_SECONDS)
     if (ready) return
     // Tests must notice when the window list cannot be read. Users must hear that nothing is shown.
     if (hidden ? !Array.isArray(windowList(1, 0)) : !shown) $.exit(1)
@@ -214,10 +241,7 @@ function run(argv) {
 
   const take = (line) => {
     const { window, point } = parseLine(line)
-    if (window !== undefined) {
-      if (window !== target) nextLook = 0
-      target = window
-    }
+    if (window !== undefined) target = window
     if (point && shown) {
       // Starts at the mouse the first time, then at the place it pointed at before.
       glide = { from: pointed || mouse(), to: point, since: Date.now() }
@@ -260,6 +284,6 @@ function run(argv) {
     stdin,
   )
   stdin.waitForDataInBackgroundAndNotify
-  $.NSTimer.scheduledTimerWithTimeIntervalTargetSelectorUserInfoRepeats(TICK_SECONDS, events, 'tick:', $(), true)
+  setPace(IDLE_SECONDS)
   app.run
 }

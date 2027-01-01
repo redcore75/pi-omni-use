@@ -617,3 +617,18 @@ test('대상 없이 스크롤하면 묻거나 보내지 않고 무엇을 넣을�
   await f.act({ action: 'scroll', observationId: next.id, elementId: next.el('본문'), direction: 'up' })
   assert.deepEqual(f.driver.sent[1]?.request, { kind: 'scroll', direction: 'up', amount: 3, ref: 'r-본문' })
 })
+
+test('시작과 재개 때 창을 맨 위로 올리고, 올리지 못해도 계속한다', async () => {
+  const f = fixture()
+  f.driver.onRaise = async () => {
+    throw new Error('거부')
+  }
+  await f.start()
+  assert.equal(f.controller.run?.state, 'RUNNING')
+  await f.look()
+  assert.deepEqual(f.driver.raised, ['w1'], '관측할 때는 올리지 않는다')
+  f.controller.pause('user')
+  await f.controller.resume(f.controller.run!.runId, 'h', new Map())
+  assert.deepEqual(f.driver.raised, ['w1', 'w1'])
+  assert.equal(f.driver.sent.length, 0)
+})

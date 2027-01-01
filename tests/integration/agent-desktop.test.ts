@@ -336,6 +336,17 @@ test('창 활성화의 성공 응답은 not_delivered여도 보내지 않은 것
   assert.deepEqual([bad.delivery, bad.errorCode], ['not_sent', 'STALE_OBSERVATION'])
 })
 
+test('창 올리기는 한 번만 요청하고, 드라이버가 거부하면 알린다', async (t) => {
+  const good = setup(t, { 'focus-window': { ok: true, data: { disposition: { delivery: 'not_delivered' } } } })
+  await good.driver.raise('w-1', { deadlineMs: 5000 })
+  const args = good.calls().map((c) => c.args)
+  assert.equal(args.length, 1)
+  for (const arg of ['--headed', 'focus-window', 'w-1']) assert.ok(args[0]?.includes(arg), arg)
+  const error = { code: 'WINDOW_NOT_FOUND', disposition: { delivery: 'not_delivered' } }
+  const bad = setup(t, { 'focus-window': { ok: false, error } })
+  await assert.rejects(bad.driver.raise('w-1', { deadlineMs: 5000 }), { code: 'TARGET_NOT_READY' })
+})
+
 test('Windows의 화면 제어 입력은 입력란을 활성화한 뒤 한 번만 보내고, 활성화하지 못하면 보내지 않는다', async (t) => {
   const focused = { ok: true, data: { disposition: { delivery: 'not_delivered' } } }
   const type: ActionRequest = { kind: 'type', text: '비밀 글', ref: '@s1:e1' }

@@ -60,6 +60,7 @@ async function setup(
     hide: async () => void marks.push('hide'),
   }
   driver.onAct = () => void marks.push('act')
+  driver.onRaise = async () => void marks.push('raise')
   const asked: string[] = []
   const notes: string[] = []
   let session: Session | undefined
@@ -290,8 +291,10 @@ test('제어 중 표시는 입력보다 먼저 켜지고 끝나면 꺼진다', a
     bounds: { ...f.driver.windows[0]!.bounds, width: 10, height: 10 },
   }))
   await f.command('/cu-start 저장')
-  assert.match(f.marks[0] ?? '', /^show /)
-  assert.equal(marksAtFirstCall, 1, '모델이 화면을 보기 전에 켜진다')
+  assert.equal(f.marks[0], 'raise', '조작할 창을 먼저 올린다')
+  assert.equal(f.marks.filter((m) => m === 'raise').length, 1, '조작할 때마다 올리지 않는다')
+  assert.match(f.marks[1] ?? '', /^show /)
+  assert.equal(marksAtFirstCall, 2, '모델이 화면을 보기 전에 켜진다')
   assert.equal(f.marks[f.marks.indexOf('act') - 1], 'point', '누르기 직전에 자리를 가리킨다')
   assert.equal(f.marks.at(-1), 'hide')
 })

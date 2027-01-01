@@ -26,11 +26,13 @@ public class Frame : Form {
   [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
   [DllImport("user32.dll")] static extern bool IsIconic(IntPtr h);
   [DllImport("user32.dll")] static extern uint GetDpiForWindow(IntPtr h);
+  [DllImport("user32.dll")] static extern IntPtr GetWindow(IntPtr h, uint kind);
   [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int w, int t, uint flags);
   [DllImport("user32.dll")] static extern bool SetLayeredWindowAttributes(IntPtr h, uint key, byte alpha, uint flags);
   [DllImport("user32.dll")] static extern bool SetWindowDisplayAffinity(IntPtr h, uint value);
   Rectangle last;
   bool shown;
+  readonly System.Diagnostics.Stopwatch moved = new System.Diagnostics.Stopwatch();
   readonly Pointer pointer = new Pointer();
 
   public Frame() {
@@ -65,7 +67,9 @@ public class Frame : Form {
           if (target != IntPtr.Zero) Follow(target);
           Point? next2 = ParentLink.TakePoint();
           if (next2.HasValue && shown) pointer.Glide(next2.Value);
-          timer.Interval = pointer.Step() ? 15 : 50;
+          // Fast only while something moves or a mouse button is down, because that is how windows are dragged.
+          bool busy = Control.MouseButtons != MouseButtons.None || (moved.IsRunning && moved.ElapsedMilliseconds < 300);
+          timer.Interval = pointer.Step() || busy ? 15 : 50;
         }
       };
       timer.Start();
@@ -99,7 +103,9 @@ public class Frame : Form {
     }
     int edge = (int)Math.Max(4, 6 * GetDpiForWindow(target) / 96);
     Rectangle outer = OnScreen(Rectangle.FromLTRB(r.Left - edge, r.Top - edge, r.Right + edge, r.Bottom + edge), target);
+    Attach(target);
     if (shown && outer == last) return;
+    moved.Restart();
     // The place it points at has moved with the window.
     pointer.Away();
     if (outer.Size != last.Size) {
@@ -109,7 +115,17 @@ public class Frame : Form {
     }
     last = outer;
     shown = true;
-    SetWindowPos(Handle, new IntPtr(-1), outer.X, outer.Y, outer.Width, outer.Height, 0x50);
+    // 0x54 shows it and keeps the order set by Attach.
+    SetWindowPos(Handle, IntPtr.Zero, outer.X, outer.Y, outer.Width, outer.Height, 0x54);
+  }
+
+  // Right above the target and never higher, so whatever covers the target covers these too.
+  void Attach(IntPtr target) {
+    IntPtr above = GetWindow(target, 3);
+    while (above == Handle || above == pointer.Handle) above = GetWindow(above, 3);
+    // 0x13 keeps place, size and focus. Zero is the top of the normal windows.
+    SetWindowPos(pointer.Handle, above, 0, 0, 0, 0, 0x13);
+    SetWindowPos(Handle, pointer.Handle, 0, 0, 0, 0, 0x13);
   }
 }
 
@@ -166,7 +182,7 @@ public class Pointer : Form {
     float k = t * (2 - t);
     int x = (int)(from.X + (to.X - from.X) * k), y = (int)(from.Y + (to.Y - from.Y) * k);
     // Two pixels away, so the place itself is never covered when something checks what is on top there.
-    SetWindowPos(Handle, new IntPtr(-1), x + 2, y + 2, size, size, 0x50);
+    SetWindowPos(Handle, IntPtr.Zero, x + 2, y + 2, size, size, 0x54);
     if (t >= 1f) clock.Stop();
     return clock.IsRunning;
   }

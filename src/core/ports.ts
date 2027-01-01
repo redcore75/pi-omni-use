@@ -87,6 +87,8 @@ export interface DesktopDriver {
   getTree(windowId: string, options: CallOptions & { rootRef?: string }): Promise<Tree>
   capture(windowId: string, options: CallOptions): Promise<Capture>
   openApp(targetId: string, options: ActionOptions): Promise<ActionResult>
+  /** 사용자가 시작하거나 재개한 실행의 창을 맨 위로 올린다. 모델이 부르는 조작이 아니다 */
+  raise(windowId: string, options: CallOptions): Promise<void>
   act(windowId: string, request: ActionRequest, options: ActionOptions): Promise<ActionResult>
   releaseAll(options: CallOptions): Promise<'released' | 'unsupported'>
 }

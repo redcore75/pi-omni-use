@@ -456,12 +456,17 @@ export class Controller {
     }
   }
 
-  /** 모델이 화면을 보기 전에 어느 창을 조작할지 먼저 보인다. 창이 없거나 읽지 못하면 다음 관측에서 처리한다 */
+  /**
+   * 모델이 화면을 보기 전에 조작할 창을 맨 위로 올려 보인다. 창이 없거나 읽지 못하면 다음 관측에서 처리한다.
+   * 시작하거나 재개할 때만 올린다. 조작마다 올리면 사용자가 다른 앱에서 치던 글자가 이 창에 들어갈 수 있다.
+   */
   async #showWindow(run: Run): Promise<void> {
-    if (!this.#d.onWindow) return
     const windows = await this.#d.driver.listWindows(run.targetId, { deadlineMs: QUERY_MS }).catch(() => [])
     const window = pickWindow(windows, undefined)
-    if (window) await this.#d.onWindow(window.id)
+    if (!window) return
+    // 올리지 못해도 가려진 창을 그대로 조작할 수 있으므로 계속한다
+    await this.#d.driver.raise(window.id, { deadlineMs: QUERY_MS }).catch(() => {})
+    await this.#d.onWindow?.(window.id)
   }
 
   async #checkSession(): Promise<void> {

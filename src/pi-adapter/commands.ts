@@ -102,6 +102,7 @@ export function registerCommands(pi: ExtensionAPI, session: Session): void {
       `앱: ${targetId} (이 PC의 화면)`,
       `한도: ${config.run.maxMinutes}분, 조작 ${config.run.maxActions}회`,
       host ? `화면 내용이 ${host}(으)로 전송됩니다.` : '화면 내용은 이 장비의 모델로만 전송됩니다.',
+      '시작하면 조작할 창을 맨 위로 올립니다.',
       session.awakeNotice(config),
     ].join('\n')
     if (!(await ctx.ui.confirm('Computer Use를 시작할까요?', summary))) return

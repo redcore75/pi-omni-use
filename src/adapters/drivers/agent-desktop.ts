@@ -391,6 +391,12 @@ export class AgentDesktopDriver implements DesktopDriver {
     }
   }
 
+  /** 입력을 보내지 않고 창만 올리므로 실제 마우스를 허용하지 않은 실행에서도 쓴다 */
+  async raise(windowId: string, options: { deadlineMs: number }): Promise<void> {
+    const { delivery, errorCode } = await this.#focus(windowId, { ...options, requestId: 'raise', physicalInput: true })
+    if (errorCode || delivery === 'not_sent') throw new CuError('TARGET_NOT_READY')
+  }
+
   async #focus(windowId: string, options: ActionOptions): Promise<ActionResult> {
     const r = await this.#action(['focus-window', '--window-id', windowId], options)
     // 창이 앞에 와도 입력을 보낸 것은 아니어서 성공 응답에 not_delivered가 온다(1.4.1, macOS)
