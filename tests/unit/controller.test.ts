@@ -500,15 +500,39 @@ test('요소는 그대로이고 글자만 바뀌어도 조작이 통한 것으�
   assert.match(nothing.note, /may still have worked/)
 })
 
-test('스크롤해도 그대로이면 끝에 닿았다고 알리고, 답이 보이면 끝내게 한다', async () => {
+test('스크롤이 한 번 헛돌면 다시 확인하게 하고, 같은 스크롤이 이어서 헛돌 때만 끝이라고 알린다', async () => {
   const f = await running()
   f.driver.onAct = () => {}
-  const { id, el } = await f.look()
-  const args = { action: 'scroll', observationId: id, elementId: el('저장'), direction: 'down' } as const
-  const { ok, note, observation } = await f.act(args)
-  assert.equal(ok, false)
-  assert.match(note, /nothing moved.*do not scroll.*cu_finish/)
-  assert.match(observation.note, /cu_finish/)
+  const scroll = async (direction: 'up' | 'down', name = '저장') => {
+    const { id, el } = await f.look()
+    return (await f.act({ action: 'scroll', observationId: id, elementId: el(name), direction })).note
+  }
+  const once = /does not show that it is the end.*same scroll once more/
+  const end = /twice.*most likely.*cu_finish/
+  assert.match(await scroll('down'), once)
+  assert.match(await scroll('down'), end)
+  assert.match(await scroll('up'), once, '방향이 바뀌면 처음부터 센다')
+  assert.match(await scroll('up', '본문'), once, '다른 영역일 수 있다')
+  f.driver.onAct = () => void (f.driver.windows[0]!.title += '*')
+  assert.equal(await scroll('up', '본문'), undefined)
+  f.driver.onAct = () => {}
+  assert.match(await scroll('up', '본문'), once, '움직인 뒤에는 처음부터 센다')
+})
+
+test('T27-02 내용이 같은 칸이 여럿이어도 스크롤은 같은 자리의 칸으로 보낸다', async () => {
+  const cell = (ref: string, y: number) =>
+    button('폴더', { ref, role: 'cell', bounds: { x: 100, y, width: 50, height: 20, unit: 'pixel' } })
+  const f = await running()
+  f.driver.nodes = [cell('첫 칸', 100), cell('둘째 칸', 130)]
+  const { id, seen } = await f.look()
+  const elementId = seen.elements[1].id
+  const clicked = await f.act({ action: 'click', observationId: id, elementId })
+  assert.equal(clicked.error, 'AMBIGUOUS_TARGET')
+  const again = await f.look()
+  await f.act({ action: 'scroll', observationId: again.id, elementId, direction: 'down' })
+  const [sent] = f.driver.sent
+  assert.equal(f.driver.sent.length, 1)
+  assert.equal(sent?.request.kind === 'scroll' && sent.request.ref, '둘째 칸')
 })
 
 test('T27-12 실제 마우스로는 창 가장자리에 걸친 요소를 누르지 않고 스크롤하게 한다', async () => {

@@ -31,8 +31,7 @@ const MAX_TEXTS = 15
 /** 요소를 밀어내지 않도록 글자에 쓰는 몫 */
 const TEXT_SHARE = 0.15
 /** 빈 변경분만 보내면 모델이 요소가 없는 화면으로 읽는다 */
-export const SAME_ELEMENTS =
-  'Elements are the same as in the previous observation. Keep using their IDs. If they already show what the goal asks for, call cu_finish.'
+export const SAME_ELEMENTS = 'Elements are the same as in the previous observation. Keep using their IDs.'
 const clip = (text: string) => (text.length > MAX_LABEL ? `${text.slice(0, MAX_LABEL - 1)}…` : text)
 
 /** 바뀔 수 있는 값, 좌표, 순번은 신원에 쓰지 않는다 */
@@ -269,11 +268,14 @@ export class ObservationTracker {
 /**
  * 새 트리에서 같은 요소를 다시 찾는다. 하나로 정해지지 않으면 조작하지 않는다.
  * 목록의 행은 이름이 없고 글자가 값에만 있을 수 있다(G21). `byValue`이면 여럿일 때 관측한 값으로 좁힌다.
+ * `byPlace`이면 그래도 여럿일 때 자리가 같은 것을 고른다. 다른 것을 골라도 해가 없는 조작에만 쓴다.
  */
-export function refind(node: TreeNode, tree: Tree, { byValue = false } = {}): TreeNode {
+export function refind(node: TreeNode, tree: Tree, { byValue = false, byPlace = false } = {}): TreeNode {
   const alike = tree.nodes.filter((n) => identity(n) === identity(node))
   const narrow = byValue && alike.length > 1 && !node.secure && node.value?.trim()
-  const found = narrow ? alike.filter((n) => !n.secure && n.value === node.value) : alike
+  const valued = narrow ? alike.filter((n) => !n.secure && n.value === node.value) : alike
+  const place = byPlace && valued.length > 1 && node.bounds && JSON.stringify(node.bounds)
+  const found = place ? valued.filter((n) => JSON.stringify(n.bounds) === place) : valued
   if (alike.length > 1 && found.length !== 1) throw new CuError('AMBIGUOUS_TARGET')
   const only = found[0]
   if (!only) throw new CuError(tree.complete ? 'STALE_OBSERVATION' : 'OBSERVATION_INCOMPLETE')

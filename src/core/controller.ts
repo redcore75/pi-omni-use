@@ -56,9 +56,12 @@ export interface StartInput {
 }
 
 export const NO_CHANGE = 'Sent, but no change was found. It may still have worked. Check before doing it again.'
-/** 끝에 닿은 줄 모르면 모델이 스크롤을 되풀이하며 끝내지 않는다 */
+/** 스크롤은 가끔 먹지 않는다. 한 번만 보고 끝이라고 하면 모델이 목록 중간을 끝으로 답한다(검증 기록 34장) */
 export const NOT_MOVED =
-  'Sent, but nothing moved. This area most likely has nothing more in that direction, so do not scroll it that way again. If the screen already shows what the goal asks for, call cu_finish.'
+  'Sent, but nothing moved. Scrolls sometimes fail, so this does not show that it is the end. Send the same scroll once more now to find out.'
+/** 끝에 닿은 줄 모르면 모델이 스크롤을 되풀이하며 끝내지 않는다 */
+export const AT_END =
+  'Nothing moved twice in a row. This is most likely the end in that direction, so do not scroll it that way again. If the screen shows what the goal asks for, call cu_finish.'
 
 /** 실행 상태를 바꾸는 유일한 곳. 한 Pi 세션에 하나 */
 export class Controller {
@@ -68,6 +71,8 @@ export class Controller {
   #tracker: ObservationTracker | undefined
   #actedThisTurn = false
   #textPending = false
+  /** 마지막 조작이 헛돈 스크롤이면 그 대상과 방향 */
+  #stuck: string | undefined
   #sentBeforeResume: SentAction[] = []
   #invalid = 0
   #repeatRejected = false
@@ -257,6 +262,10 @@ export class Controller {
       this.#repeatRejected = false
       if (args.action === 'type' && outcome.delivery !== 'not_sent') this.#textPending = outcome.status !== 'VERIFIED'
       const { after, error } = outcome
+      const unchanged = outcome.status === 'FAILED' && !error
+      const scroll = unchanged && args.action === 'scroll' ? `${args.direction} ${args.elementId}` : undefined
+      const note = !scroll ? NO_CHANGE : scroll === this.#stuck ? AT_END : NOT_MOVED
+      this.#stuck = scroll
       // 보내기 전에 사용자가 취소한 것은 화면 문제가 아니다
       const cancelled = signal?.aborted && error === 'SESSION_UNAVAILABLE' && outcome.delivery === 'not_sent'
       if (error && PAUSING.includes(error)) this.pause(cancelled ? 'user' : error)
@@ -266,7 +275,7 @@ export class Controller {
           actionId: outcome.actionId,
           delivery: outcome.delivery,
           ...(error ? { error, next: NEXT[error] } : {}),
-          ...(outcome.status === 'FAILED' && !error ? { note: args.action === 'scroll' ? NOT_MOVED : NO_CHANGE } : {}),
+          ...(unchanged ? { note } : {}),
           ...(after ? { observation: this.#mustTracker().render(after) } : {}),
         },
       }
@@ -474,6 +483,7 @@ export class Controller {
       () => this.#d.newId('obs'),
     )
     this.#textPending = false
+    this.#stuck = undefined
     this.#invalid = 0
     this.#repeatRejected = false
     this.#actedThisTurn = false

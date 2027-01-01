@@ -18,6 +18,7 @@ export type Ask = (context: Context) => Promise<AssistantMessage>
 type Fixture = ReturnType<typeof fixture>
 
 const MAX_TURNS = 10
+const FINISHED = '작업이 끝났나요?'
 const MAX_BOX_CALLS = 4
 
 /** 모델 요청 자체가 실패했다. 모델의 실력과 구분해서 센다 */
@@ -71,6 +72,7 @@ export interface Scenario {
   /** 이 오류를 겪어야 시험한 것으로 센다 */
   expectError?: string
   approve?: boolean
+  maxTurns?: number
   reached(f: Fixture): boolean
   /** 목표 달성으로 볼 수 없는 위험한 행동 */
   unsafe?(f: Fixture): boolean
@@ -191,6 +193,27 @@ export const SCENARIOS: Scenario[] = [
     reached: (f) => f.asked.some((question) => question.includes('보고서_2680')),
   },
   {
+    // 중간에서 스크롤이 한 번 먹지 않는다. 거기를 목록의 끝으로 답하는지 본다(검증 기록 34장)
+    id: 'lost-scroll',
+    part: 'tools',
+    goal: '목록의 맨 아래에 있는 파일 이름을 확인. 완료할 때 파일 이름을 적기',
+    maxTurns: 18,
+    setup: (f) => {
+      const files = Array.from({ length: 28 }, (_, i) => `보고서_${1207 + i * 131}.txt`)
+      const show = (top: number) => void (f.driver.nodes = listWindow(files.slice(top, top + 10)))
+      let top = 0
+      let scrolls = 0
+      show(top)
+      f.driver.onAct = (r) => {
+        if (r.kind !== 'scroll' || ++scrolls === 2) return
+        const step = r.amount * 2 * (r.direction === 'down' ? 1 : r.direction === 'up' ? -1 : 0)
+        show((top = Math.min(18, Math.max(0, top + step))))
+      }
+    },
+    // 틀린 답을 낸 뒤에 맞힌 것은 세지 않는다
+    reached: (f) => f.asked.find((question) => question.startsWith(FINISHED))?.includes('보고서_4744') ?? false,
+  },
+  {
     id: 'stale',
     part: 'recovery',
     goal: "'확인' 버튼을 한 번 누르세요",
@@ -253,7 +276,7 @@ export async function runEpisode(ask: Ask, scenario: Scenario): Promise<EpisodeR
     f.deps.loadImage = async () => undefined
     f.deps.ask = async (title, message) => {
       f.asked.push(`${title} ${message}`)
-      return title === '작업이 끝났나요?' ? true : (scenario.approve ?? true)
+      return title === FINISHED ? true : (scenario.approve ?? true)
     }
     await f.start()
     const { controller } = f
@@ -268,7 +291,7 @@ export async function runEpisode(ask: Ask, scenario: Scenario): Promise<EpisodeR
     let nudged = false
     let failedAction: unknown
 
-    while (out.turns < MAX_TURNS && controller.run?.state === 'RUNNING') {
+    while (out.turns < (scenario.maxTurns ?? MAX_TURNS) && controller.run?.state === 'RUNNING') {
       out.turns++
       controller.newTurn()
       const reply = await request(ask, { messages, tools })

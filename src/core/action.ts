@@ -331,7 +331,9 @@ async function recheck(
   if ((approved || byPoint) && !sameScreen(tree, before)) throw new CuError('STALE_OBSERVATION')
   // 입력 결과는 역할과 이름이 같은 요소에서 찾으므로 그런 요소가 여럿이면 입력하지 않는다
   const byValue = args.action !== 'type'
-  const fresh = nodes.map((node) => refind(node, tree, { byValue }))
+  // 같은 목록의 어느 칸으로 보내도 스크롤되므로, 내용이 같은 칸이 여럿이면 자리로 고른다
+  const byPlace = args.action === 'scroll'
+  const fresh = nodes.map((node) => refind(node, tree, { byValue, byPlace }))
   if (pressesByMouse(args, ctx.run)) for (const node of fresh) assertClickable(node.bounds, window.bounds)
   return toRequest(args, { from: place.from ?? ref(fresh[0]), to: place.to ?? ref(fresh.at(-1)) })
 }

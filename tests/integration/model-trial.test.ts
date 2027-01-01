@@ -68,6 +68,12 @@ const RIGHT: Record<string, Step[]> = {
     act('click', '자료18'),
     call('cu_finish', { reason: '파일 이름은 보고서_2680.txt', evidenceIds: [] }),
   ],
+  'lost-scroll': [
+    observe,
+    act('scroll', '보고서_1207.txt', { direction: 'down', amount: 10 }),
+    act('scroll', '보고서_4744.txt', { direction: 'down', amount: 10 }),
+    call('cu_finish', { reason: '맨 아래는 보고서_4744.txt', evidenceIds: [] }),
+  ],
   stale: [observe, act('click', '확인'), observe, act('click', '확인'), finish],
   'unknown-delivery': [observe, act('type', '본문', { text: TEXT }), observe, fauxAssistantMessage('확인해 주세요')],
   'approval-denied': [observe, act('click', '삭제'), finish],
