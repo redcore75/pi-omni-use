@@ -318,6 +318,8 @@ export class Controller {
     return this.#guard(async (run) => {
       const { store, clock } = this.#d
       const last = store.latestCheckpoint(run.runId)
+      // 같은 메모를 또 저장하면 그 사이에 보낸 조작이 재개 안내에서 빠져 같은 입력이 두 번 갈 수 있다
+      if (last?.doneSteps.at(-1) === args.done && last.nextStep === args.next) return { body: { ok: true } }
       const point: Checkpoint = {
         goal: run.goal,
         targetId: run.targetId,

@@ -61,6 +61,7 @@ function New-TrialButton([string]$Id, [string]$Text, [int[]]$Rect) {
   $button.Add_Click({
       param($sender)
       Add-Count $sender.Name
+      if ($S.late -and $sender.Name -eq 'save') { $S.late = $false; $S.lateAt = [DateTime]::UtcNow.AddSeconds(1) }
       if ($sender.Name -eq 'slow') { [Threading.Thread]::Sleep(4000) }
     })
   $button
@@ -155,7 +156,12 @@ function Remove-Cover { if ($S.cover) { $S.cover.Close(); $S.cover.Dispose(); $S
 
 function Invoke-TrialCommand([string]$Name) {
   switch ($Name) {
-    'reset' { Remove-Cover; if ($form.WindowState -eq 'Minimized') { $form.WindowState = 'Normal' }; Set-Swap $layout.items[2].text; Clear-Trial }
+    'reset' { Remove-Cover; if ($form.WindowState -eq 'Minimized') { $form.WindowState = 'Normal' }; Set-Swap $layout.items[2].text; $S.late = $false; $C.name.MaxLength = 0; $form.ClientSize = New-Object Drawing.Size $layout.width, $layout.height; Clear-Trial }
+    # Situations for the product scenarios (product.ts). Windows only.
+    'duplicate' { Set-Swap $layout.items[0].text }
+    'limit' { $C.name.MaxLength = 3 }
+    'late' { $S.late = $true }
+    'shrink' { $form.ClientSize = New-Object Drawing.Size $layout.width, 480 }
     'swap-same' { Set-Swap $layout.items[2].text }
     'swap-other' { Set-Swap $layout.items[1].text }
     'minimize' { $form.WindowState = 'Minimized' }
@@ -238,6 +244,7 @@ $timer.Add_Tick({
         }
       }
       if ($S.closing) { $timer.Stop(); Remove-Cover; [Windows.Forms.Application]::Exit(); return }
+      if ($S.lateAt -and [DateTime]::UtcNow -ge $S.lateAt) { $S.lateAt = $null; Set-Swap $layout.items[1].text }
       Write-State
     } catch {
       [IO.File]::WriteAllText((Join-Path $Dir 'error.txt'), "$_", $utf8)

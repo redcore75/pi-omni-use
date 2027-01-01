@@ -6,7 +6,7 @@ import { DEFAULTS, type TargetConfig } from '../schemas/config.ts'
 import { freeBytes, makePrivate } from '../store/paths.ts'
 import { unsupportedPiReason } from './compat.ts'
 import { modelProblem, remoteHost } from './model.ts'
-import { pauseNotice } from './notices.ts'
+import { heldNotice, pauseNotice } from './notices.ts'
 import type { Session } from './session.ts'
 import { resumeMessage, startMessage } from './prompts.ts'
 
@@ -161,6 +161,8 @@ export function registerCommands(pi: ExtensionAPI, session: Session): void {
     if (!run || isEnded(run.state)) throw new Error('이어서 할 수 있는 실행이 아닙니다.')
     const { controller, config, configHash } = session.prepare(ctx)
     session.store().recover(Date.now())
+    const held = session.store().getRun(runId)
+    if (held && held.state !== 'PAUSED') throw new Error(heldNotice(held))
     const resolved = new Map<string, boolean>()
     for (const action of session.store().unknownActions(runId)) {
       const text = `조작: ${action.kind}\n대상: ${JSON.stringify(action.target)}\n화면에서 직접 확인해 주세요.`

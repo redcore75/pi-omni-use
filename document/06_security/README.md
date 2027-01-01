@@ -77,7 +77,7 @@
 
 ## 6. 우회 방지와 원격 연결
 
-Pi 기본 bash/read/write나 다른 자동화 extension이 활성화되어 있으면 이 패키지의 정책을 우회할 수 있다. Computer Use 실행 중에는 pi.setActiveTools로 cu_* 도구만 노출하고 종료 후 이전 구성을 복원한다. 사용자가 다른 도구의 병용을 원하면 설정에서 명시적으로 허용한다. codemode/deferred 등 목록에 없어도 접근 가능한 경로를 점검한다.
+Pi 기본 bash/read/write나 다른 자동화 extension이 활성화되어 있으면 이 패키지의 정책을 우회할 수 있다. Computer Use 실행 중에는 pi.setActiveTools로 cu_* 도구만 노출한다. 실행이 끝나도 Pi가 멈출 때까지는 다른 도구를 막고, 멈춘 뒤 이전 구성을 복원한다. 사용자가 다른 도구의 병용을 원하면 설정에서 명시적으로 허용한다. codemode/deferred 등 목록에 없어도 접근 가능한 경로를 점검한다.
 
 Pi Extension의 hook만으로 악성 Extension이나 같은 OS 권한의 프로세스를 격리할 수는 없다. 강한 격리가 필요하면 별도 비관리자 계정이나 가상 머신을 사용한다.
 

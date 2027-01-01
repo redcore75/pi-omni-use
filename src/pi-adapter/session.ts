@@ -15,7 +15,7 @@ import { type Config, loadConfig, type TargetConfig } from '../schemas/config.ts
 import { appDirectory, dataDirProblem, freeBytes, makePrivate } from '../store/paths.ts'
 import { SqliteStore } from '../store/sqlite.ts'
 import { modelProblem } from './model.ts'
-import { pauseNotice } from './notices.ts'
+import { deadlineNotice, pauseNotice } from './notices.ts'
 import { TOOL_NAMES, type ToolReply } from './tools.ts'
 
 const HEARTBEAT_MS = 10_000
@@ -67,6 +67,21 @@ export class Session {
 
   isActive(): boolean {
     return this.controller?.isActive() ?? false
+  }
+
+  /** 실행이 끝나도 Pi가 멈추기 전에는 다른 도구를 열지 않는다. 모델이 남은 목표를 쉘로 이어 할 수 있다(검증 기록 45장) */
+  restrictsTools(): boolean {
+    return this.isActive() || this.#previousTools !== undefined
+  }
+
+  /** Pi가 더 진행하지 않을 때 부른다 */
+  settled(): void {
+    if (!this.isActive()) this.#restoreTools()
+  }
+
+  #restoreTools(): void {
+    if (this.#previousTools) this.#pi.setActiveTools(this.#previousTools)
+    this.#previousTools = undefined
   }
 
   hasState(): boolean {
@@ -246,13 +261,20 @@ export class Session {
     if (notice) this.#ctx?.ui.notify(`실행을 멈췄습니다. ${notice}\n이어서 하려면 /cu-resume ${run.runId}`, 'warning')
     if (isEnded(run.state)) {
       clearInterval(this.#timer)
-      if (this.#previousTools) this.#pi.setActiveTools(this.#previousTools)
-      this.#previousTools = undefined
-    } else if (!this.#previousTools) {
+      this.#timer = undefined
+      const busy = this.#ctx?.isIdle() === false
+      if (run.state === 'DEADLINE') {
+        this.#ctx?.ui.notify(deadlineNotice(run, this.store().latestCheckpoint(run.runId)?.doneSteps ?? []), 'warning')
+        if (busy) this.#ctx?.abort()
+      }
+      if (!busy) this.#restoreTools()
+      return
+    }
+    if (!this.#previousTools) {
       this.#previousTools = this.#pi.getActiveTools().filter((name) => !name.startsWith('cu_'))
       this.#pi.setActiveTools([...TOOL_NAMES])
-      this.#timer = setInterval(() => this.controller?.heartbeat(), HEARTBEAT_MS).unref()
     }
+    this.#timer ??= setInterval(() => this.controller?.heartbeat(), HEARTBEAT_MS).unref()
   }
 }
 

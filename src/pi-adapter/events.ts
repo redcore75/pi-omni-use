@@ -4,14 +4,15 @@ export type Continuation = { allowed: false } | { allowed: true; instruction: st
 
 /** 실행 상태를 가진 쪽이 구현한다 */
 export interface RunHooks {
-  isActive(): boolean
+  /** cu_*가 아닌 도구를 막아야 하는지 */
+  restrictsTools(): boolean
   reserveContinuation(): Promise<Continuation>
   recordSettled(aborted: boolean): Promise<void>
 }
 
 export function wireEvents(pi: ExtensionAPI, run: RunHooks): void {
   pi.on('tool_call', (event) => {
-    if (run.isActive() && !event.toolName.startsWith('cu_')) {
+    if (run.restrictsTools() && !event.toolName.startsWith('cu_')) {
       return { block: true, reason: 'Only cu_* tools can be used while Computer Use is running.' }
     }
   })

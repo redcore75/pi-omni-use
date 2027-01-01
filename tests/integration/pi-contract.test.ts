@@ -10,7 +10,7 @@ import { type PiHarness, startPi } from './pi-harness.ts'
 const extensionPath = fileURLToPath(new URL('../../src/extension.ts', import.meta.url))
 
 const idle: RunHooks = {
-  isActive: () => false,
+  restrictsTools: () => false,
   reserveContinuation: async () => ({ allowed: false }),
   recordSettled: async () => {},
 }
@@ -72,7 +72,7 @@ test('도구 한 번의 이벤트 순서가 문서와 같다', async (t) => {
   const seen: string[] = []
   const pi = await start(t, {
     responses: [fauxAssistantMessage(fauxToolCall('cu_observe', { targetId: 'app' })), fauxAssistantMessage('끝')],
-    extension: withTools({ ...idle, isActive: () => true }, stubHandlers(), (api) => {
+    extension: withTools({ ...idle, restrictsTools: () => true }, stubHandlers(), (api) => {
       api.on('agent_start', () => void seen.push('agent_start'))
       api.on('turn_start', () => void seen.push('turn_start'))
       api.on('tool_call', () => void seen.push('tool_call'))
@@ -108,7 +108,7 @@ test('목표가 남으면 한 번만 이어 가고 한 번만 최종 정지한�
     ],
     extension: withTools(
       {
-        isActive: () => true,
+        restrictsTools: () => true,
         reserveContinuation: async () =>
           ++asked === 1 ? { allowed: true, instruction: '남은 단계: 저장' } : { allowed: false },
         recordSettled: async (aborted) => void settled.push(aborted),
@@ -131,7 +131,7 @@ test('T11 사용자가 중단하면 이어 가기를 묻지 않고 aborted로 �
     responses: [fauxAssistantMessage('긴 답변 '.repeat(200)), fauxAssistantMessage('호출되면 안 됨')],
     extension: withTools(
       {
-        isActive: () => true,
+        restrictsTools: () => true,
         reserveContinuation: async () => {
           asked++
           return { allowed: true, instruction: '계속' }
@@ -158,7 +158,7 @@ test('실행 중에는 다른 도구가 실행되지 않고 오류 결과로 관
   const ended: [string, boolean][] = []
   const pi = await start(t, {
     responses: [fauxAssistantMessage(fauxToolCall('other', {})), fauxAssistantMessage('끝')],
-    extension: withTools({ ...idle, isActive: () => true }, stubHandlers(), (api) => {
+    extension: withTools({ ...idle, restrictsTools: () => true }, stubHandlers(), (api) => {
       api.registerTool({
         name: 'other',
         label: 'other',
@@ -188,7 +188,7 @@ test('한 응답의 조작 두 개는 겹치지 않고 순서대로 실행된다
       ]),
       fauxAssistantMessage('끝'),
     ],
-    extension: withTools({ ...idle, isActive: () => true }, stubHandlers(log, 20)),
+    extension: withTools({ ...idle, restrictsTools: () => true }, stubHandlers(log, 20)),
   })
   await pi.session.prompt('작업')
   assert.deepEqual(log, ['cu_act:start', 'cu_act:end', 'cu_observe:start', 'cu_observe:end'])
@@ -198,7 +198,7 @@ test('스키마에 없는 action은 실행되지 않는다', async (t) => {
   const log: string[] = []
   const pi = await start(t, {
     responses: [fauxAssistantMessage(fauxToolCall('cu_act', { action: 'shell' })), fauxAssistantMessage('끝')],
-    extension: withTools({ ...idle, isActive: () => true }, stubHandlers(log)),
+    extension: withTools({ ...idle, restrictsTools: () => true }, stubHandlers(log)),
   })
   await pi.session.prompt('작업')
   assert.deepEqual(log, [])
@@ -215,7 +215,7 @@ test('turn_end의 context_edit는 다음 요청에서 이전 결과를 바꾸고
         return fauxAssistantMessage('끝')
       },
     ],
-    extension: withTools({ ...idle, isActive: () => true }, stubHandlers(), (api) => {
+    extension: withTools({ ...idle, restrictsTools: () => true }, stubHandlers(), (api) => {
       api.on('turn_end', (event) => {
         const targetId = event.toolResultEntryIds[0]
         if (!targetId || edited) return

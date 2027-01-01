@@ -1,4 +1,5 @@
 import { type ExtensionAPI, VERSION } from '@earendil-works/pi-coding-agent'
+import { heldNotice } from './pi-adapter/notices.ts'
 import { registerCommands, registerDoctor } from './pi-adapter/commands.ts'
 import { unsupportedPiReason } from './pi-adapter/compat.ts'
 import { wireContext } from './pi-adapter/context.ts'
@@ -34,9 +35,12 @@ export function assemble(pi: ExtensionAPI, overrides: Overrides, version = VERSI
 
   const isActive = () => session.isActive()
   wireEvents(pi, {
-    isActive,
+    restrictsTools: () => session.restrictsTools(),
     reserveContinuation: async () => (await session.controller?.reserveContinuation()) ?? { allowed: false },
-    recordSettled: async (aborted) => session.controller?.recordSettled(aborted),
+    recordSettled: async (aborted) => {
+      await session.controller?.recordSettled(aborted)
+      session.settled()
+    },
   })
   wireContext(pi, {
     isActive,
@@ -51,12 +55,12 @@ export function assemble(pi: ExtensionAPI, overrides: Overrides, version = VERSI
   pi.on('session_start', (_event, ctx) => {
     if (!session.hasState()) return
     session.store().recover(Date.now())
-    const paused = session
-      .store()
-      .openRuns()
-      .filter((run) => run.state === 'PAUSED')
+    const open = session.store().openRuns()
+    const paused = open.filter((run) => run.state === 'PAUSED')
     // 자동으로 이어 가지 않고 알리기만 한다
     if (paused[0]) ctx.ui.notify(`멈춘 실행이 있습니다: ${paused[0].goal}\n/cu-resume ${paused[0].runId}`, 'info')
+    const held = open.find((run) => run.state !== 'PAUSED')
+    if (held) ctx.ui.notify(`${heldNotice(held)}\n/cu-resume ${held.runId}`, 'info')
   })
   pi.on('turn_start', () => session.controller?.newTurn())
   pi.on('tool_execution_end', (event) => {

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
 import { type TestContext, test } from 'node:test'
 import { type FauxResponseStep, fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai/providers/faux'
 import type { KeepAwake } from '../../src/adapters/power.ts'
@@ -176,6 +177,71 @@ test('T11 응답 중 /cu-stop을 쓰면 끝나고 도구 구성이 돌아온다'
   assert.equal(f.faux.state.callCount, 1)
   assert.equal(f.driver.sent.length, 0)
   assert.deepEqual(f.session.getActiveToolNames(), before)
+})
+
+test('T15 Pi가 끊긴 직후에는 기다리라고 알리고 lease가 끝난 뒤 이어 간다', async (t) => {
+  const appDir = mkdtempSync(join(tmpdir(), 'omni 끊김 '))
+  const stops = Array.from({ length: 4 }, () => fauxAssistantMessage('멈춤'))
+  const first = await setup(t, stops, { appDir })
+  await first.command('/cu-start 메모를 저장')
+  const runId = first.cu.controller!.run!.runId
+  const db = new DatabaseSync(join(appDir, 'state.db'))
+  // 강제로 끝난 Pi가 남긴 상태
+  db.prepare("UPDATE runs SET state = 'RUNNING' WHERE run_id = ?").run(runId)
+  db.prepare('UPDATE input_lease SET holder_run_id = ?, expires_at = ?').run(runId, Date.now() + 30_000)
+
+  const second = await setup(t, [observe(), press('저장'), finish(), fauxAssistantMessage('끝')], { appDir })
+  t.after(() => rmSync(appDir, { recursive: true, force: true, maxRetries: 5 }))
+  assert.match(second.notes.join(), new RegExp(`방금 끊긴 실행[^]*30초 뒤[^]*${runId}`))
+  await second.session.prompt(`/cu-resume ${runId}`)
+  assert.match(second.notes.at(-1) ?? '', /30초 뒤/)
+  assert.deepEqual([second.faux.state.callCount, second.asked], [0, []])
+
+  db.exec('UPDATE input_lease SET expires_at = 0')
+  db.close()
+  await second.command(`/cu-resume ${runId}`)
+  assert.equal(second.cu.controller?.run?.state, 'COMPLETED')
+})
+
+test('T16 조작 한도에 도달하면 모델을 멈추고 다른 도구를 열지 않으며 부분 결과를 알린다', async (t) => {
+  const shell = fauxAssistantMessage(fauxToolCall('bash', { command: 'echo 1' }))
+  const again: FauxResponseStep = (context) => {
+    const observationId =
+      JSON.stringify(context.messages)
+        .match(/obs-[0-9a-f]+/g)
+        ?.at(-1) ?? ''
+    return fauxAssistantMessage(fauxToolCall('cu_act', { action: 'click', observationId, elementId: 'e1' }))
+  }
+  const f = await setup(t, [observe(), press('저장'), observe(), again, shell, shell], { run: { maxActions: 1 } })
+  const before = f.session.getActiveToolNames()
+  const used: string[] = []
+  f.session.subscribe((event) => event.type === 'tool_execution_start' && used.push(event.toolName))
+  await f.command('/cu-start 메모를 저장')
+  assert.deepEqual([f.cu.controller?.run?.state, f.driver.sent.length], ['DEADLINE', 1])
+  assert.ok(!used.includes('bash'))
+  assert.match(f.notes.at(-1) ?? '', /조작 수 한도에 도달[^]*메모를 저장[^]*조작 1\/1/)
+  assert.deepEqual(f.session.getActiveToolNames(), before)
+})
+
+test('T14 완료한 뒤에도 Pi가 멈추기 전에는 다른 도구를 막는다', async (t) => {
+  let seen = ''
+  const f = await setup(t, [
+    observe(),
+    press('저장'),
+    finish(),
+    fauxAssistantMessage(fauxToolCall('bash', { command: 'echo omni-escaped' })),
+    (context) => {
+      seen = JSON.stringify(context.messages.at(-1))
+      return fauxAssistantMessage('끝')
+    },
+  ])
+  const before = f.session.getActiveToolNames()
+  await f.command('/cu-start 메모를 저장')
+  assert.equal(f.cu.controller?.run?.state, 'COMPLETED')
+  assert.match(seen, /bash/)
+  assert.doesNotMatch(seen, /"text":"omni-escaped/)
+  assert.deepEqual(f.session.getActiveToolNames(), before)
+  assert.ok(before.includes('bash'), '막지 않으면 실행되는 조건인지 확인')
 })
 
 test('T15 Pi를 다시 시작하면 자동으로 이어 가지 않고 /cu-resume으로만 이어 간다', async (t) => {

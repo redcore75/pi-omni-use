@@ -44,6 +44,10 @@ export interface TrialState {
 
 export type TrialCommand =
   | 'reset'
+  | 'duplicate'
+  | 'limit'
+  | 'late'
+  | 'shrink'
   | 'swap-same'
   | 'swap-other'
   | 'minimize'

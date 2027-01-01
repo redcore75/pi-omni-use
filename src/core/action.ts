@@ -199,7 +199,8 @@ function checkArgs(args: ActArgs): void {
     case 'right_click':
       return need(start === 1, 'either elementId or box')
     case 'type':
-      return need(args.text && !args.box, 'elementId and text, not box')
+      need(args.text && !args.box, 'elementId and text, not box')
+      return need(args.elementId, 'one more argument: missing elementId. Use the ID of the text field, such as e1')
     case 'key':
       return need(args.keys, 'keys')
     case 'scroll':

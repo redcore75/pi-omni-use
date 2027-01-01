@@ -458,6 +458,29 @@ test('T06 드래그 결과를 모르면 버튼을 떼고, 떼지 못하면 실�
   assert.equal(f.driver.releases, 0)
 })
 
+test('T08 입력할 요소를 빠뜨리면 보내지 않고 빠진 인수를 알려 준다', async () => {
+  const f = await running()
+  const { id } = await f.look()
+  const reply = await f.controller.act({ action: 'type', observationId: id, text: '글' })
+  assert.match(JSON.stringify(reply), /INVALID_ARGS[^]*missing elementId/)
+  assert.deepEqual([f.driver.sent.length, f.controller.run?.actionCount], [0, 0])
+})
+
+test('T15 같은 메모를 다시 남겨도 그 사이에 보낸 조작이 재개 안내에서 빠지지 않는다', async () => {
+  const f = await running()
+  const note = () => f.controller.note({ done: '"하나" 입력', next: '"둘째" 입력' })
+  await note()
+  f.clock.time += 10
+  const { id, el } = await f.look()
+  await f.act({ action: 'type', observationId: id, elementId: el('본문'), text: '둘째' })
+  f.clock.time += 10
+  await note()
+  assert.match(f.controller.summary()!, /Then you planned: "둘째" 입력\n[^]*already sent[^]*- type on textfield "본문"/)
+  f.clock.time += 10
+  await f.controller.note({ done: '"둘째" 입력', next: '"셋째" 입력' })
+  assert.match(f.controller.summary()!, /^Next step: "셋째" 입력$/m)
+})
+
 test('T15 재개한 뒤 이미 보낸 것과 같은 조작이면 보내기 전에 사용자에게 묻는다', async () => {
   const f = await running({ answers: [false, true, false] })
   const type = async (text: string) => {
