@@ -10,4 +10,4 @@ pi-omni-use가 실행할 때 쓰는 외부 패키지다. 패키지 파일을 이
 
 agent-desktop은 고치지 않고 그대로 쓴다. npm 패키지에 라이선스 파일이 들어 있지 않으므로 원문은 https://www.apache.org/licenses/LICENSE-2.0 에서 확인한다.
 
-pi-omni-use 자체의 라이선스는 정하지 않았다. 정하기 전에는 공개 배포하지 않는다.
+pi-omni-use 자체의 라이선스는 [MIT](LICENSE)다.

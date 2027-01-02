@@ -2,6 +2,7 @@
   "name": "pi-omni-use",
   "version": "0.1.0",
   "description": "Computer use extension for Pi on Windows, macOS and Linux X11",
+  "license": "MIT",
   "type": "module",
   "private": true,
   "engines": {
