@@ -203,6 +203,25 @@ try {
     const a = await act({ action: 'click', observationId: v.id, elementId: v.el('저장') })
     return { 성공: [a.ok, true], 누른수: [await clicks(), 1] }
   })
+  await check('T27-07 조작 도중 마우스가 움직임', true, async ({ look, act, controller }) => {
+    const v = await look()
+    // 사람 대신 드라이버로 마우스를 옮긴다. 화면이 바뀌지 않는 버튼이라 누른 뒤 확인하는 시간이 길다
+    const sent = act({ action: 'click', observationId: v.id, elementId: v.el('끌기') })
+    while ((await clicks()) === 0 && controller.run?.state === 'RUNNING') await sleep(20)
+    const at = await real.pointer!({ deadlineMs: 2_000 })
+    await real.call(['--headed', 'mouse-move', '--xy', `${Math.round(at!.x) + 80},${Math.round(at!.y) + 40}`], {
+      deadlineMs: 2_000,
+    })
+    const a = await sent
+    const w = await act({ action: 'click', observationId: v.id, elementId: v.el('저장') })
+    return {
+      상태: [controller.run?.state, 'PAUSED'],
+      이유: [controller.run?.stateReason, 'USER_TAKEOVER'],
+      첫조작: a.error ?? a.note ?? a.ok,
+      다음조작: [w.error, 'SESSION_UNAVAILABLE'],
+      누른수: [await clicks(), 1],
+    }
+  })
   await check('T27-09 최소화한 창', false, async ({ look }) => {
     await bench.command('minimize')
     return { 오류: [(await look()).seen.error, 'TARGET_NOT_READY'] }
