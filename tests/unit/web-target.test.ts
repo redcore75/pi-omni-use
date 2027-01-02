@@ -190,6 +190,23 @@ test('T25 글자가 있던 입력란에 넣으면 뒤에 붙었다고 알린다'
   assert.equal((await type(next.id, next.el('이름'))).field, undefined)
 })
 
+test('T25 전체 선택은 화면에 나오지 않는 것이 정상이라고 알린다', async () => {
+  const f = web()
+  f.driver.nodes = [{ ...button('수량'), role: 'textfield', value: '1' }]
+  f.driver.onAct = () => undefined
+  await f.start()
+  const press = async (keys: string) => {
+    f.controller.newTurn()
+    const { id, el } = await f.look()
+    return f.act({ action: 'key', keys, observationId: id, elementId: el('수량') })
+  }
+  const all = await press('Primary+A')
+  // 확인한 것은 아니므로 성공으로 세지 않는다
+  assert.equal(all.ok, false)
+  assert.match(all.note, /never shows a selection[\s\S]*Do not click/)
+  assert.match((await press('end')).note, /no change was found/)
+})
+
 test('T25 전체를 바꿔 넣었으면 값이 길거나 앱이 꾸며도 붙었다고 알리지 않는다', async () => {
   const f = web()
   f.driver.nodes = [{ ...button('수량'), role: 'textfield', value: '1' }]

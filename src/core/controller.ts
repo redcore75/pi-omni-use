@@ -118,6 +118,9 @@ export const ADDED_DESKTOP =
 export const NEW_WINDOW =
   'Another window opened. It may be waiting for an answer. To see and use it, call cu_act with action focus_window and its windowId.'
 export const NO_CHANGE = 'Sent, but no change was found. It may still have worked. Check before doing it again.'
+/** 선택은 관측에 나오지 않는다. 변화가 없다고만 하면 모델이 칸을 다시 눌러 선택을 푼다(검증 기록 59.5) */
+export const SELECTED =
+  'Sent. The result never shows a selection, so seeing no change is normal. If you want to replace the text of a field, use key backspace now, then type. Do not click the field or select again first, because a click clears the selection.'
 /** 스크롤은 가끔 먹지 않는다. 한 번만 보고 끝이라고 하면 모델이 목록 중간을 끝으로 답한다(검증 기록 34장) */
 export const NOT_MOVED =
   'Sent, but nothing moved. Scrolls sometimes fail, so this does not show that it is the end. Send the same scroll once more now to find out.'
@@ -503,7 +506,9 @@ export class Controller {
         const note = outcome.interrupted
           ? INTERRUPTED
           : !scroll
-            ? NO_CHANGE
+            ? args.action === 'key' && args.keys?.toLowerCase() === 'primary+a'
+              ? SELECTED
+              : NO_CHANGE
             : scroll === this.#stuck
               ? AT_END
               : NOT_MOVED
