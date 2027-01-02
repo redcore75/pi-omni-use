@@ -438,6 +438,15 @@ test('형식이 틀린 호출이 3번 이어지면 멈춘다', async () => {
   assert.equal(f.controller.run?.state, 'PAUSED')
 })
 
+test('서로 다른 잘못은 3번 이어져도 멈추지 않고, 6번이면 멈춘다', async () => {
+  const f = await running()
+  const wrong = ['a', 'b', 'a', 'b', 'c']
+  for (const what of wrong) f.controller.recordInvalidCall(what)
+  assert.equal(f.controller.run?.state, 'RUNNING')
+  f.controller.recordInvalidCall('d')
+  assert.equal(f.controller.run?.state, 'PAUSED')
+})
+
 test('기다리기는 조건이 맞으면 바로, 아니면 시간이 되면 끝난다', async () => {
   const f = await running()
   await f.look()

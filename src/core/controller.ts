@@ -28,7 +28,9 @@ const MAX_WEB_ERRORS = 10
 /** 브라우저 창을 처리하는 데 이만큼 실패하면 사용자에게 맡긴다 */
 const MAX_ASSIST_FAILURES = 2
 const POLL_MS = 300
-const MAX_INVALID = 3
+/** 같은 잘못을 되풀이하면 멈춘다. 잘못이 매번 달라도 끝없이 이어 가지 않는다 */
+const MAX_SAME_INVALID = 3
+const MAX_INVALID = 6
 /** 답 하나가 이만큼 끝나지 않으면 사용자에게 한 번 알린다. 긴 입력을 읽는 중일 수 있어 멈추지는 않는다 */
 const SLOW_MS = 120_000
 /** 완료 조건이 이만큼 어긋나면 조건이 잘못됐을 수 있어 사용자에게 묻는다 */
@@ -149,7 +151,8 @@ export class Controller {
   /** 마지막 조작이 헛돈 스크롤이면 그 대상과 방향 */
   #stuck: string | undefined
   #sentBeforeResume: SentAction[] = []
-  #invalid = 0
+  /** 이어진 잘못된 호출의 횟수. 키는 잘못의 종류다 */
+  readonly #invalid = new Map<string, number>()
   #repeatRejected = false
   #stopReason: string | undefined
   /** 모델이 마지막으로 받은 이미지 */
@@ -363,8 +366,11 @@ export class Controller {
   }
 
   /** 모델이 형식에 맞지 않는 호출을 계속하면 멈춘다 */
-  recordInvalidCall(): void {
-    if (++this.#invalid >= MAX_INVALID) this.pause('invalid_calls')
+  recordInvalidCall(what = ''): void {
+    const same = (this.#invalid.get(what) ?? 0) + 1
+    this.#invalid.set(what, same)
+    const all = [...this.#invalid.values()].reduce((sum, count) => sum + count, 0)
+    if (same >= MAX_SAME_INVALID || all >= MAX_INVALID) this.pause('invalid_calls')
   }
 
   /** Compact나 정리로 이전 관측이 컨텍스트에서 사라졌을 때 */
@@ -812,7 +818,7 @@ export class Controller {
       if (this.#d.clock.now() >= run.deadlineAt) throw new CuError('BUDGET_EXCEEDED')
       this.#storageFailed = false
       const { body, image } = await work(run)
-      this.#invalid = 0
+      this.#invalid.clear()
       const failed = 'error' in body ? String(body.error) : undefined
       log(failed)
       const again = failed ? this.#again(event, key, failed) : {}
@@ -829,7 +835,7 @@ export class Controller {
       const code = error instanceof CuError ? error.code : 'DRIVER_FAILED'
       log(code)
       if (code === 'BROWSER_DEBUG_REQUIRED') this.#d.notify?.(reasonOf(error) ?? '')
-      await this.#onError(code)
+      await this.#onError(code, `${event} ${reasonOf(error) ?? ''}`)
       const detail = error instanceof CuError && code === 'INVALID_ARGS' ? { detail: error.message } : {}
       const body = {
         ok: false,
@@ -850,13 +856,13 @@ export class Controller {
     return count > 1 ? { repeated: `${count} times the same request ended with ${code}. ${DIFFERENT}` } : {}
   }
 
-  async #onError(code: ErrorCode): Promise<void> {
+  async #onError(code: ErrorCode, what: string): Promise<void> {
     const run = this.run
     if (!run || run.state !== 'RUNNING') return
     this.#d.store.addEvent(run.runId, 'tool_error', 'warn', { code }, this.#d.clock.now())
     // 앱을 조작하던 실행은 상세 웹 테스트 없이 이어 갈 수 있다
     if (code === 'BROWSER_DEBUG_REQUIRED' && !isWeb(this.#target(run.targetId))) return
-    if (code === 'INVALID_ARGS') this.recordInvalidCall()
+    if (code === 'INVALID_ARGS') this.recordInvalidCall(what)
     else if (code === 'BUDGET_EXCEEDED') this.#move('DEADLINE', 'budget')
     else if (code === 'CAPTURE_FAILED') {
       if (++this.#captureFailures >= MAX_CAPTURE_FAILURES) this.pause(code)
@@ -1147,7 +1153,7 @@ export class Controller {
     this.#caseEvidence.clear()
     this.#textPending = false
     this.#stuck = undefined
-    this.#invalid = 0
+    this.#invalid.clear()
     this.#repeatRejected = false
     this.#actedThisTurn = false
     this.#stopReason = undefined
@@ -1180,7 +1186,10 @@ export class Controller {
     if (!task || !system || tests?.phase(run.runId) !== 'TEST' || now?.kind !== 'system') return undefined
     // 백업하기 전에 상태를 바꾸거나, 케이스 도중에 복원하지 않는다
     if (now.taskId && id !== now.taskId)
-      throw new CuError('INVALID_ARGS', `This case runs only the task ${now.taskId}. Other tasks come in later cases`)
+      throw new CuError(
+        'INVALID_ARGS',
+        `This case runs only the task ${now.taskId}. Other tasks come in later cases. Call cu_act with action run_task and taskId ${now.taskId}`,
+      )
     if (!now.taskId && (task.role ?? 'task') !== 'task')
       throw new CuError('INVALID_ARGS', 'Backup and restore have their own cases')
     const text = `${task.id}: ${task.description}\n${[task.command, ...(task.args ?? [])].join(' ')}`

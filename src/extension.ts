@@ -83,7 +83,20 @@ export function assemble(pi: ExtensionAPI, overrides: Overrides, version = VERSI
   pi.on('turn_start', () => session.controller?.newTurn())
   pi.on('tool_execution_end', (event) => {
     // 실행 함수는 예외를 던지지 않으므로 오류는 스키마에 맞지 않은 호출이다
-    if (event.isError && event.toolName.startsWith('cu_') && isActive()) session.controller?.recordInvalidCall()
+    if (!event.isError || !event.toolName.startsWith('cu_') || !isActive()) return
+    // 뒤에는 받은 인수가 붙는다. 어떤 잘못인지는 앞의 두 줄에 있다
+    const why = textOf((event.result as { content?: unknown } | undefined)?.content).split('\n', 2)
+    session.controller?.recordInvalidCall([event.toolName, ...why].join(' '))
+  })
+  // 켜지지 않은 도구는 Pi가 이름만 알리고 끝내므로 쓸 수 있는 도구를 알린다
+  pi.on('message_end', ({ message }) => {
+    if (message.role !== 'toolResult' || !message.isError || !message.toolName.startsWith('cu_') || !isActive()) return
+    if (textOf(message.content) !== `Tool ${message.toolName} not found`) return
+    const usable = pi.getActiveTools().filter((name) => name.startsWith('cu_'))
+    // 할 일을 다시 적으면 그 앞의 관측과 조작 결과가 끝난 일로 정리된다
+    const next = `${message.toolName} cannot be used at this step. Use only: ${usable.join(', ')}. Continue your current task from where you are. Do not repeat actions you already did.`
+    const text = JSON.stringify({ ok: false, next })
+    return { message: { ...message, content: [{ type: 'text' as const, text }] } }
   })
   pi.on('model_select', (event, ctx) => {
     const reason = isActive() ? modelProblem(event.model) : undefined
@@ -94,4 +107,9 @@ export function assemble(pi: ExtensionAPI, overrides: Overrides, version = VERSI
   })
   pi.on('session_shutdown', () => session.close())
   return session
+}
+
+function textOf(content: unknown): string {
+  const parts = Array.isArray(content) ? (content as { type?: string; text?: string }[]) : []
+  return parts.map((part) => (part.type === 'text' ? (part.text ?? '') : '')).join('')
 }

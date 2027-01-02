@@ -18,6 +18,7 @@ import {
   type WaitArgs,
   WaitParams,
 } from '../schemas/tools.ts'
+import { repairAct, repairPlan, repairVerdict } from './repair.ts'
 
 export interface ToolReply {
   /** 모델에 돌려줄 짧은 JSON */
@@ -82,13 +83,13 @@ const VERDICT = 'End the current test case with what you saw. Returns the next c
 /** 도구를 꺼진 상태로 등록한다. 실행을 시작할 때 setActiveTools로 켠다. */
 export function registerTools(pi: ExtensionAPI, handlers: ToolHandlers): void {
   add(pi, 'cu_observe', OBSERVE, ObserveParams, handlers.cu_observe)
-  add(pi, 'cu_act', ACT, ActParams, handlers.cu_act)
+  add(pi, 'cu_act', ACT, ActParams, handlers.cu_act, repairAct)
   add(pi, 'cu_wait', 'Wait until a condition holds or time runs out, then observe.', WaitParams, handlers.cu_wait)
   add(pi, 'cu_note', 'Save the step you finished and the next step.', NoteParams, handlers.cu_note)
   add(pi, 'cu_finish', FINISH, FinishParams, handlers.cu_finish)
   add(pi, 'cu_docs', DOCS, DocsParams, handlers.cu_docs)
-  add(pi, 'cu_plan', PLAN, PlanParams, handlers.cu_plan)
-  add(pi, 'cu_verdict', VERDICT, VerdictParams, handlers.cu_verdict)
+  add(pi, 'cu_plan', PLAN, PlanParams, handlers.cu_plan, repairPlan)
+  add(pi, 'cu_verdict', VERDICT, VerdictParams, handlers.cu_verdict, repairVerdict)
 }
 
 function add<Params extends TSchema>(
@@ -97,6 +98,7 @@ function add<Params extends TSchema>(
   description: string,
   parameters: Params,
   handle: Handler<Static<Params>>,
+  repair?: (raw: unknown) => unknown,
 ): void {
   pi.registerTool({
     name,
@@ -106,6 +108,8 @@ function add<Params extends TSchema>(
     exposure: 'model-only',
     executionMode: 'sequential',
     defaultActive: false,
+    // 결과는 Pi가 스키마로 다시 검사한다
+    ...(repair ? { prepareArguments: (raw: unknown) => repair(raw) as Static<Params> } : {}),
     async execute(_id, args, signal, _onUpdate, ctx) {
       const reply = await handle(args, signal ? { ctx, signal } : { ctx })
       const text = { type: 'text' as const, text: reply.text }

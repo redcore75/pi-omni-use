@@ -140,6 +140,40 @@ function tester(tools: () => string[], stopAt = Number.POSITIVE_INFINITY) {
   return { seen, decide }
 }
 
+test('T22 모델이 인수 이름과 도구를 잘못 골라도 안내를 받아 케이스를 끝낸다', async (t) => {
+  const seen: string[] = []
+  let step = 0
+  let id = ''
+  const f = await setup(t, (context) => {
+    const last = lastResult(context)
+    seen.push(last)
+    const found = /"observationId":"(obs-[^"]+)"/.exec(last)?.[1]
+    if (found) id = found
+    const element = /"id":"(e\d+)","role":"button","label":"저장"/.exec(last)?.[1] ?? 'e1'
+    const steps: (Call | string)[] = [
+      ['cu_plan', { action: 'set_info', scope: 'x' }],
+      ['cu_plan', { action: 'add_case', title: 'x', kind: 'desktop', steps: '1. 저장', expected: 'x', priority: 5 }],
+      ['cu_plan', { action: 'finish' }],
+      ['cu_docs', { action: 'list' }],
+      ['cu_observe', { targetId: 'app' }],
+      ['cu_act', { action: 'key', keys: 'backspace,backspace', observationId: id }],
+      ['cu_act', { action: 'click', observationId: id, targetElementId: element }],
+      ['cu_verdict', { verdict: 'FAIL', actual: 'x', evidenceIds: [], severity: 'CRITICAL' }],
+    ]
+    return steps[step++] ?? '끝'
+  })
+  await f.command('/cu-test 저장 기능')
+  const run = f.cu.store().latestRun()!
+  assert.equal(run.state, 'COMPLETED', seen.join('\n'))
+  const missing = seen.find((text) => text.includes('cu_docs cannot be used'))!
+  assert.match(missing, /Use only: cu_observe, cu_act/)
+  // 할 일이 들어가면 앞의 관측과 조작 결과가 정리된다
+  assert.doesNotMatch(missing, /yourTask/)
+  assert.ok(seen.some((text) => text.includes('one key or one shortcut')))
+  assert.equal(f.driver.sent.length, 1)
+  assert.equal(f.cu.store().tests.defects(run.runId)[0]?.severity, 'HIGH')
+})
+
 test('T22 32K 모델로 문서를 읽어 케이스 20개를 계획하고 실행하고 보고서를 만든다', async (t) => {
   const { seen, decide } = tester(() => f.session.getActiveToolNames())
   const f = await setup(t, decide)
