@@ -103,6 +103,20 @@ export interface StartInput {
   test?: TestStart
 }
 
+const NO_SCREEN = 'The app has no open window. Do not wait for it. Write the plan without looking at the app.'
+const closed = (appId: string) =>
+  `${appId} has no open window. If it is not open yet, call cu_act with action open_app and appId ${appId}. If you just opened it, use cu_wait.`
+
+export const ANSWERED =
+  'Writing the answer does not end the task. If you already have the answer or the cause, call cu_finish now and put it in reason.'
+/** 지우지 않고 넣으면 기본값 1 뒤에 4가 붙어 14가 된다. 시험에서는 엉뚱한 값으로 판정하게 된다 */
+export const ADDED =
+  'This field already had text, and the new text was added after it. Check the value. To replace it, use key primary+a, then key backspace, both with the elementId of this field, then type.'
+/** 데스크톱 드라이버의 key는 요소를 지정하지 못하고 포커스가 있는 곳에 간다 */
+export const ADDED_DESKTOP =
+  'This field already had text, and the new text was added after it. Check the value. To replace it, click this field, then use key primary+a, then key backspace, then type.'
+export const NEW_WINDOW =
+  'Another window opened. It may be waiting for an answer. To see and use it, call cu_act with action focus_window and its windowId.'
 export const NO_CHANGE = 'Sent, but no change was found. It may still have worked. Check before doing it again.'
 /** 스크롤은 가끔 먹지 않는다. 한 번만 보고 끝이라고 하면 모델이 목록 중간을 끝으로 답한다(검증 기록 34장) */
 export const NOT_MOVED =
@@ -118,6 +132,8 @@ export const DIFFERENT = 'Follow "next", or choose a different element or action
 /** 끝에 닿은 줄 모르면 모델이 스크롤을 되풀이하며 끝내지 않는다 */
 export const AT_END =
   'Nothing moved twice in a row. This is most likely the end in that direction, so do not scroll it that way again. If the screen shows what the goal asks for, call cu_finish.'
+
+const brief = (w: WindowInfo) => ({ id: w.id, title: w.title.slice(0, 80) })
 
 /** 실행 상태를 바꾸는 유일한 곳. 한 Pi 세션에 하나 */
 export class Controller {
@@ -148,6 +164,12 @@ export class Controller {
   /** 상세 웹 테스트로 바꿨으면 그 대상. 재개하면 시작할 때의 대상으로 돌아간다 */
   #switched: string | undefined
   #otherWindows: WindowInfo[] = []
+  /** 모델에 알린 창. 첫 관측 전에는 없다 */
+  #knownWindows: Set<string> | undefined
+  /** 등록한 작업을 실행하고 아직 점검하지 않았다 */
+  #unchecked = false
+  /** 이 실행에서 고른 앱을 관측해 보았는지 */
+  #lookedAtApp = false
   #assistFailures = 0
   /** 모델에 이미 알린 웹 오류 */
   #toldErrors = new Set<string>()
@@ -236,7 +258,8 @@ export class Controller {
       if (happened === undefined) throw new Error('결과를 모르는 조작을 먼저 확인해야 합니다.')
       store.settleAction(action.actionId, 'UNKNOWN', happened ? 'VERIFIED' : 'FAILED', clock.now())
     }
-    await this.#prepare(run.targetId)
+    // 하던 페이지를 닫지 않는다
+    await this.#prepare(run.targetId, { fresh: false })
     this.#attach(runId, run.targetId)
     this.#sentBeforeResume = store.sentSinceCheckpoint(runId)
     if (!this.#takeLease()) throw new Error('다른 Pi가 화면을 조작하고 있습니다.')
@@ -247,6 +270,8 @@ export class Controller {
     const now = this.#announce()
     await this.#showWindow(now)
     await this.#openCase()
+    // 멈추기 전에 보낸 작업도 점검해야 통과시킨다
+    this.#unchecked = this.#d.tests?.unchecked(runId) ?? false
     return this.run ?? now
   }
 
@@ -365,7 +390,11 @@ export class Controller {
     if (!run) return { allowed: false }
     const { store, clock, config } = this.#d
     const decision = store.reserveContinuation(run.runId, clock.now(), config.run)
-    if (decision.allowed) return { allowed: true, instruction: this.summary() ?? run.goal }
+    // 글로만 답하고 멈춘 모델은 답한 것을 끝낸 것으로 안다
+    if (decision.allowed) {
+      const more = this.#d.tests?.phase(run.runId) ? '' : `\n${ANSWERED}`
+      return { allowed: true, instruction: (this.summary() ?? run.goal) + more }
+    }
     if (decision.reason === 'budget') this.#move('DEADLINE', 'budget')
     else this.#stopReason = decision.reason
     return { allowed: false }
@@ -412,7 +441,10 @@ export class Controller {
 
   observe(args: ObserveArgs): Promise<Reply> {
     return this.#guard('observe', async (run) => {
-      if (args.mode === 'system') return this.#check(run, args.query)
+      // mode를 빠뜨리고 점검 ID만 적는 모델이 있다. 일반 관측으로 처리하면 점검 결과를 본 것으로 안다
+      const isCheck = !args.mode && this.#d.config.test.systemChecks.some((c) => c.id === args.query?.trim())
+      if (args.mode === 'system' || (isCheck && this.#d.tests?.current(run.runId)?.kind === 'system'))
+        return this.#check(run, args.query)
       if (args.region && args.mode === 'structure') throw new CuError('INVALID_ARGS', 'region needs mode visual')
       const mode = args.mode === 'web_debug' ? 'auto' : (args.mode ?? 'auto')
       const switched = await this.#switch(run, args)
@@ -421,6 +453,7 @@ export class Controller {
       return {
         body: {
           ok: true,
+          ...this.#opened(),
           ...body,
           ...(args.region ? { image: REGION } : {}),
           ...(others.length ? { otherWindows: others } : {}),
@@ -444,6 +477,8 @@ export class Controller {
         this.#repeatRejected = false
         if (args.action === 'type' && outcome.delivery !== 'not_sent') this.#textPending = outcome.status !== 'VERIFIED'
         const { after } = outcome
+        if (args.action === 'run_task' && outcome.delivery !== 'not_sent') this.#unchecked = true
+        if (after && !this.#switched) this.#lookedAtApp = true
         const error = outcome.takenOver ? 'USER_TAKEOVER' : outcome.error
         // 실패한 장면과 결과를 모르는 조작의 앞뒤는 나중에 확인할 수 있게 남긴다
         if (outcome.status === 'FAILED' || outcome.status === 'UNKNOWN') {
@@ -456,6 +491,11 @@ export class Controller {
         if (!assist || outcome.status === 'VERIFIED') this.#assistFailures = 0
         else if (++this.#assistFailures >= MAX_ASSIST_FAILURES) this.pause('browser_window')
         const unchanged = outcome.status === 'FAILED' && !error
+        const opened = this.#opened()
+        const added =
+          args.action === 'type' &&
+          outcome.delivery !== 'not_sent' &&
+          appended(before?.nodes.get(args.elementId ?? ''), after?.nodes.get(args.elementId ?? ''), args.text ?? '')
         const scroll =
           unchanged && !outcome.interrupted && args.action === 'scroll'
             ? `${args.direction} ${args.elementId}`
@@ -477,7 +517,9 @@ export class Controller {
             actionId: outcome.actionId,
             delivery: outcome.delivery,
             ...(error ? { error, next: NEXT[error] } : {}),
-            ...(unchanged && !outcome.result ? { note } : {}),
+            ...opened,
+            ...(added ? { field: isWeb(this.#target(run.targetId)) ? ADDED : ADDED_DESKTOP } : {}),
+            ...(unchanged && !outcome.result && !opened.newWindows ? { note } : {}),
             ...(outcome.result ? { exitCode: outcome.result.exitCode, output: outcome.result.output } : {}),
             ...(after ? { observation: this.#mustTracker().render(after) } : {}),
             ...this.#webErrors(),
@@ -510,7 +552,9 @@ export class Controller {
         await clock.sleep(POLL_MS, signal)
         observation = (await this.#look(run, 'structure')).observation
       }
-      return { body: { ok: true, met, ...this.#mustTracker().render(observation), ...this.#webErrors() } }
+      return {
+        body: { ok: true, met, ...this.#opened(), ...this.#mustTracker().render(observation), ...this.#webErrors() },
+      }
     })
   }
 
@@ -601,6 +645,7 @@ export class Controller {
       now: clock.now(),
     })
     this.#caseEvidence.add(observationId)
+    if (exitCode !== null) this.#unchecked = false
     const problem = !started
       ? 'The check could not be started.'
       : exitCode === null
@@ -676,12 +721,18 @@ export class Controller {
       store.protectEvidence(run.runId, evidenceIds)
       const web = this.#webErrors()
       const shown = now.checkText && seen ? { shown: hasOnScreen(seen, now.checkText) } : {}
-      const out = tests.judge(run.runId, { args, evidenceIds, seen: seen !== undefined, ...shown })
+      const out = tests.judge(run.runId, {
+        args,
+        evidenceIds,
+        seen: seen !== undefined,
+        ...shown,
+        unchecked: this.#unchecked,
+      })
       if (!out.verdict) return { body: { ok: false, next: out.next, ...web } }
       store.noteProgress(run.runId, clock.now())
       this.#clearNotes(run.goal)
       this.#newCase()
-      const more = out.repeat || (await this.#openCase())
+      const more = await this.#openCase(out.repeat)
       const body = { ok: true, recorded: `case ${now.seq} ${out.verdict}`, ...web, ...this.#task(run.runId) }
       if (!more) {
         this.#move('VERIFYING')
@@ -696,16 +747,20 @@ export class Controller {
   }
 
   /** 다음 케이스를 열고 필요하면 대상을 바꾼다. 대상을 열 수 없는 케이스는 막힌 것으로 적는다. 남은 것이 없으면 false */
-  async #openCase(): Promise<boolean> {
+  async #openCase(repeat = false): Promise<boolean> {
     const { tests, driver } = this.#d
     for (;;) {
       const run = this.run
       if (!run || tests?.phase(run.runId) !== 'TEST') return false
+      const doing = tests.current(run.runId) !== undefined
       const next = tests.next(run.runId)
       if (!next) return false
-      if (next.targetId === run.targetId) return true
+      // 앞 케이스가 남긴 입력이 섞이지 않게 웹 케이스는 시작 주소부터 연다. 선행 케이스가 있거나
+      // 하던 케이스를 재개하면 그대로 이어서 한다
+      const fresh = next.kind === 'web' && (repeat || (!doing && next.dependsOn === undefined))
+      if (next.targetId === run.targetId && !fresh) return true
       try {
-        await driver.prepare?.(next.targetId, { deadlineMs: PREPARE_MS })
+        await driver.prepare?.(next.targetId, { deadlineMs: PREPARE_MS, fresh })
         this.#useTarget(next.targetId)
         return true
       } catch (error) {
@@ -720,6 +775,7 @@ export class Controller {
     this.#failures.clear()
     this.#textPending = false
     this.#stuck = undefined
+    this.#unchecked = false
     // 이전 케이스의 관측은 컨텍스트에서 지워진다
     this.forgetBase()
   }
@@ -770,7 +826,13 @@ export class Controller {
       if (code === 'BROWSER_DEBUG_REQUIRED') this.#d.notify?.(reasonOf(error) ?? '')
       await this.#onError(code)
       const detail = error instanceof CuError && code === 'INVALID_ARGS' ? { detail: error.message } : {}
-      const body = { ok: false, delivery: 'not_sent', error: code, ...detail, next: NEXT[code] }
+      const body = {
+        ok: false,
+        delivery: 'not_sent',
+        error: code,
+        ...detail,
+        next: error instanceof CuError ? error.next : NEXT[code],
+      }
       return { text: JSON.stringify({ ...body, ...this.#again(event, key, code) }) }
     }
   }
@@ -823,14 +885,26 @@ export class Controller {
     const { store, clock, config, driver, notify } = this.#d
     const target = this.#target(args.targetId)
     const original = store.getRun(run.runId)?.targetId
+    if (this.#otherWindows.some((w) => w.id === args.targetId)) {
+      const how = `call cu_act with action focus_window and windowId ${args.targetId}`
+      throw new CuError('INVALID_ARGS', `${args.targetId} is a window, not a target. To see and use it, ${how}`)
+    }
     if (args.mode === 'web_debug' && !isWeb(target))
       throw new CuError('INVALID_ARGS', 'web_debug needs the ID of a listed web page as targetId')
     if (!target) throw new CuError('POLICY_DENIED')
-    if (args.targetId === run.targetId) return run
+    if (args.targetId === run.targetId) {
+      this.#lookedAtApp = true
+      return run
+    }
     if (args.targetId !== original) {
       if (args.mode !== 'web_debug') throw new CuError('POLICY_DENIED')
       if (config.browser.detailedTest === 'manual') throw new CuError('POLICY_DENIED')
       if (!args.reason?.trim()) throw new CuError('INVALID_ARGS', 'web_debug needs reason')
+      // 정상 페이지인데 보지도 않고 바꾸는 모델이 있다. 창이 없어 관측하지 못한 것은 본 것으로 친다
+      if (!this.#lookedAtApp) {
+        const how = `First call cu_observe with targetId ${run.targetId}. If it shows what the goal needs, do not use web_debug`
+        throw new CuError('INVALID_ARGS', how)
+      }
     }
     await driver.prepare?.(args.targetId, { deadlineMs: PREPARE_MS })
     // 준비하는 사이에 사용자가 멈췄을 수 있다
@@ -847,6 +921,7 @@ export class Controller {
     this.#switched = targetId
     this.#tracker = this.#newTracker(targetId)
     this.#otherWindows = []
+    this.#knownWindows = undefined
     this.#textPending = false
     this.#stuck = undefined
     this.#view = undefined
@@ -881,7 +956,13 @@ export class Controller {
     const { driver, store, clock, config, hash } = this.#d
     const windows = await this.#query(() => driver.listWindows(run.targetId, { deadlineMs: QUERY_MS }))
     const window = pickWindow(windows, this.#mustTracker().latest?.window)
-    if (!window) throw new CuError('TARGET_NOT_READY')
+    // 꺼진 앱은 기다려도 창이 생기지 않는다
+    if (!window)
+      throw new CuError(
+        'TARGET_NOT_READY',
+        undefined,
+        this.#d.tests?.phase(run.runId) === 'PLAN' ? NO_SCREEN : closed(run.targetId),
+      )
     await this.#d.onWindow?.(window.id)
     const tree = await this.#query(() => driver.getTree(window.id, { deadlineMs: QUERY_MS }))
     const usable = tree.nodes.some((n) => n.visible)
@@ -928,7 +1009,7 @@ export class Controller {
     if (store.unknownActions(run.runId).length > 0) store.protectEvidence(run.runId, [observation.id])
     this.#otherWindows = windows.filter((w) => w.id !== window.id)
     this.#caseEvidence.add(observation.id)
-    const others = this.#otherWindows.map((w) => ({ id: w.id, title: w.title.slice(0, 80) }))
+    const others = this.#otherWindows.map(brief)
     return { observation, image, others }
   }
 
@@ -949,6 +1030,22 @@ export class Controller {
     const { transform } = this.#view?.windowId === windowId ? this.#view : {}
     const same = transform?.captureWidthPx === now.widthPx && transform.captureHeightPx === now.heightPx
     return same ? transform?.cropPx : undefined
+  }
+
+  /**
+   * 새로 뜬 창을 한 번만 알린다. 보던 창은 그대로여서, 알리지 않으면 모델이 같은 조작을 되풀이한다.
+   * 권한 창은 조작의 결과를 확인한 뒤에 뜨기도 하므로 다음 관측에서도 본다.
+   */
+  #opened(): { newWindows?: ReturnType<typeof brief>[]; hint?: string } {
+    const current = this.#mustTracker().latest?.window.id
+    const known = this.#knownWindows
+    const fresh = known ? this.#otherWindows.filter((w) => !known.has(w.id)) : []
+    this.#knownWindows = new Set([
+      ...(known ?? []),
+      ...(current ? [current] : []),
+      ...this.#otherWindows.map((w) => w.id),
+    ])
+    return fresh.length ? { newWindows: fresh.map(brief), hint: NEW_WINDOW } : {}
   }
 
   /** 조회는 화면을 바꾸지 않으므로 다시 시도할 수 있다 */
@@ -1010,8 +1107,8 @@ export class Controller {
   }
 
   /** 웹 대상이면 전용 브라우저를 먼저 켠다 */
-  async #prepare(targetId: string): Promise<void> {
-    await this.#d.driver.prepare?.(targetId, { deadlineMs: PREPARE_MS }).catch((error: unknown) => {
+  async #prepare(targetId: string, how: { fresh?: boolean } = {}): Promise<void> {
+    await this.#d.driver.prepare?.(targetId, { deadlineMs: PREPARE_MS, ...how }).catch((error: unknown) => {
       throw new Error(reasonOf(error) ?? '대상을 준비하지 못했습니다.')
     })
     const caps = await this.#d.driver.capabilities({ deadlineMs: QUERY_MS })
@@ -1035,8 +1132,11 @@ export class Controller {
   #attach(runId: string, targetId: string): void {
     this.#runId = runId
     this.#switched = undefined
+    this.#lookedAtApp = false
+    this.#unchecked = false
     this.#tracker = this.#newTracker(targetId)
     this.#otherWindows = []
+    this.#knownWindows = undefined
     this.#assistFailures = 0
     this.#toldErrors.clear()
     this.#caseEvidence.clear()
@@ -1070,7 +1170,14 @@ export class Controller {
   #registeredTask(run: Run, id: string): ReturnType<NonNullable<ActionContext['task']>> {
     const { tests, system, config } = this.#d
     const task = config.test.systemTasks.find((t) => t.id === id)
-    if (!task || !system || tests?.phase(run.runId) !== 'TEST') return undefined
+    // 백업과 복원은 시스템 케이스에만 붙는다. 다른 케이스에서 실행하면 되돌릴 수 없다
+    const now = tests?.current(run.runId)
+    if (!task || !system || tests?.phase(run.runId) !== 'TEST' || now?.kind !== 'system') return undefined
+    // 백업하기 전에 상태를 바꾸거나, 케이스 도중에 복원하지 않는다
+    if (now.taskId && id !== now.taskId)
+      throw new CuError('INVALID_ARGS', `This case runs only the task ${now.taskId}. Other tasks come in later cases`)
+    if (!now.taskId && (task.role ?? 'task') !== 'task')
+      throw new CuError('INVALID_ARGS', 'Backup and restore have their own cases')
     const text = `${task.id}: ${task.description}\n${[task.command, ...(task.args ?? [])].join(' ')}`
     return { text, run: () => system.run(task) }
   }
@@ -1145,4 +1252,11 @@ function describe({ kind, target, textLength, verified }: SentAction): string {
     ...(textLength ? [`(${textLength} characters)`] : []),
     ...(verified ? [] : ['(no change was seen)']),
   ].join(' ')
+}
+
+/** 앞 값이 그대로 남고 뒤에 붙었을 때만 참이다. 앱이 값을 꾸몄거나 전체를 선택하고 넣은 것은 아니다 */
+function appended(before: TreeNode | undefined, after: TreeNode | undefined, text: string): boolean {
+  if (before?.role !== 'textfield' || before.secure || after?.secure || !before.value) return false
+  const plain = (value: string) => value.replace(/\r\n?/g, '\n').normalize('NFC')
+  return after?.value !== undefined && plain(after.value) === plain(before.value + text)
 }

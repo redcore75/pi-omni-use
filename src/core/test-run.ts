@@ -105,6 +105,8 @@ export interface TestStore {
   defects(runId: string): Defect[]
   /** 이 케이스에서 등록 작업이 성공한 적이 있는지 */
   taskDone(runId: string, taskId: string, since: number): boolean
+  /** 등록 작업을 보낸 뒤에 끝까지 실행한 점검이 없는지. 시각이 같으면 점검하지 않은 것으로 본다 */
+  taskUnchecked(runId: string, since: number): boolean
 }
 
 export interface TestStart {
@@ -122,6 +124,8 @@ export interface Judged {
   seen: boolean
   /** checkText가 창에 보이는지. 적지 않았으면 없다 */
   shown?: boolean
+  /** 등록한 작업을 실행한 뒤에 등록한 점검으로 확인하지 않았는지 */
+  unchecked?: boolean
 }
 
 /** 플랜, 케이스의 순서와 판정. 조작과 실행 상태는 controller가 맡는다 */
@@ -137,6 +141,8 @@ export interface TestFlow {
   /** 케이스를 실행할 수 없어 코드가 막는다 */
   block(caseId: string, why: string): void
   current(runId: string): TestCase | undefined
+  /** 지금 케이스에서 작업을 보낸 뒤 아직 점검하지 않았는지. 재개할 때 쓴다 */
+  unchecked(runId: string): boolean
   /** 모델에 보낼 지금 할 일 */
   instruction(runId: string): string
   /** verdict가 없으면 기록하지 않은 것이다 */

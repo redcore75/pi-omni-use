@@ -167,6 +167,12 @@ test('T18 누르기, 입력, 선택, 날짜, 단축키, 스크롤, 끌기가 페
   await act({ kind: 'key', keys: 'primary+a' })
   await act({ kind: 'type', ref: await ref('이름'), text: '김' })
   assert.equal(value(await look(), '이름'), '김')
+  // 포커스가 다른 칸에 있어도 지정한 칸에 누른다
+  await ref('동의').then((box) => act({ kind: 'key', keys: 'tab', ref: box }))
+  await act({ kind: 'key', keys: 'primary+a', ref: await ref('이름') })
+  await act({ kind: 'key', keys: 'backspace', ref: await ref('이름') })
+  assert.equal(value(await look(), '이름') ?? '', '')
+  await act({ kind: 'type', ref: await ref('이름'), text: '김' })
   await act({ kind: 'type', ref: await ref('지역'), text: '부산' })
   assert.equal(value(await look(), '지역'), '부산')
   const wrong = await act({ kind: 'type', ref: await ref('지역'), text: '대구' })
@@ -250,6 +256,19 @@ test('T21 새로 열린 탭을 먼저 보고, 닫히면 이전 탭으로 돌아�
   await driver.act(first.id, { kind: 'focus_window' }, acting)
   assert.equal((await window()).id, first.id)
   assert.equal((await act({ kind: 'key', keys: 'tab' })).delivery, 'unverified')
+})
+
+test('T25 새로 열면 앞 탭을 닫고 앞 케이스의 오류를 버린다', needs, async (t) => {
+  const { click, driver, look } = await open(t)
+  await click('새 창')
+  driver.takeWebErrors()
+  await driver.prepare('shop', { ...options, fresh: true })
+  const all = await driver.listWindows('shop', options)
+  assert.deepEqual(
+    all.map((w) => [w.title, w.active]),
+    [['상점', true]],
+  )
+  assert.ok((await look()).nodes.length > 0)
 })
 
 test('느린 응답이 끝난 뒤에 결과를 돌려준다', needs, async (t) => {

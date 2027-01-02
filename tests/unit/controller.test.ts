@@ -35,6 +35,21 @@ test('T03 화면이 바뀌기 전의 관측 ID나 모르는 요소 ID로는 보�
   assert.equal(f.driver.sent.length, 0)
 })
 
+test('창이 없으면 관측과 기다리기 모두 앱을 여는 방법을 알린다', async () => {
+  const f = await running()
+  f.driver.windows = []
+  for (const [name, args] of [
+    ['observe', {}],
+    ['wait', { condition: 'window_changed', timeoutMs: 100 }],
+  ] as const) {
+    const reply = JSON.parse(
+      (await f.controller[name]({ targetId: f.controller.run!.targetId, ...args } as never)).text,
+    )
+    assert.equal(reply.error, 'TARGET_NOT_READY')
+    assert.match(reply.next, /action open_app and appId/)
+  }
+})
+
 test('T03 화면이 줄곧 똑같았으면 앞 관측 ID도 받는다', async () => {
   const f = await running()
   const old = await f.look()

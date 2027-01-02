@@ -17,7 +17,8 @@
 
 ### 알려진 제한
 
-- 실제 모델, Windows, 창이 있는 사용자의 화면에서는 시험하지 않았다.
+- macOS와 Apple Silicon의 컨테이너에서 `gemma4:12b`로만 시험했다. Windows, Edge, x86과 Linux의 Docker는 시험하지 않았다.
+- `/cu-test`의 판정은 틀릴 수 있다. 시험에서 웹과 시스템의 결함을 놓치거나 정상 동작을 `FAIL`로 적은 경우가 있었다. 보고서의 증거를 확인한다.
 - PDF, DOCX, 이미지 문서는 읽지 않는다.
 - Firefox와 Safari는 상세 웹 테스트를 지원하지 않는다.
 - OCR과 OmniParser는 넣지 않았다.

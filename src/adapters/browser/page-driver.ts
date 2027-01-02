@@ -148,7 +148,8 @@ export class BrowserDriver implements DesktopDriver {
     const changed = this.#target !== undefined && this.#target.id !== targetId
     this.#target = this.#find(targetId)
     await this.#connect(options.deadlineMs)
-    if (options.fresh || changed || !this.#tabs.some((tab) => this.#allows(tab.page.url()))) await this.#openStart()
+    if (options.fresh || changed || !this.#tabs.some((tab) => this.#allows(tab.page.url())))
+      await this.#openStart(options.fresh)
   }
 
   #find(targetId: string): WebTargetConfig {
@@ -194,12 +195,17 @@ export class BrowserDriver implements DesktopDriver {
   }
 
   /** 시작 주소를 열기 전에 오류 수집을 켠다. 먼저 열면 처음에 난 오류를 놓친다 */
-  async #openStart(): Promise<void> {
+  async #openStart(fresh = false): Promise<void> {
     const context = this.#browser?.contexts()[0]
     if (!context || !this.#target) throw new CuError('BROWSER_DEBUG_REQUIRED')
     const blank = this.#tabs.find((tab) => tab.page.url() === 'about:blank')?.page
     const page = blank ?? (await context.newPage())
     const tab = await this.#attach(page)
+    if (fresh) {
+      // 앞 탭의 오류가 다음 케이스에 붙지 않게 한다. 마지막 탭을 닫으면 브라우저가 꺼지므로 새 탭을 만든 뒤에 닫는다
+      await Promise.all(this.#tabs.filter((t) => t !== tab).map((t) => within(t.page.close(), LOAD_MS).catch(() => {})))
+      this.#errors.clear()
+    }
     this.#active = tab
     // 열지 못한 이유는 오류로 수집되고 브라우저의 안내 화면이 남는다
     await page.goto(this.#target.url, { waitUntil: 'domcontentloaded', timeout: LOAD_MS }).catch(() => {})
@@ -552,8 +558,11 @@ export class BrowserDriver implements DesktopDriver {
         return () =>
           request.text.length > MAX_KEYSTROKES ? keyboard.insertText(request.text) : keyboard.type(request.text)
       }
-      case 'key':
+      case 'key': {
+        // 포커스가 다른 칸에 있으면 그 칸의 글자가 지워질 수 있다
+        if (request.ref && !request.ref.startsWith('option:')) await (await this.#element(tab, request.ref)).focus()
         return () => page.keyboard.press(combo(request.keys))
+      }
       case 'scroll': {
         if (!request.ref) return 'NOT_SUPPORTED'
         const element = await this.#element(tab, request.ref)

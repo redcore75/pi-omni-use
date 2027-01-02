@@ -234,4 +234,17 @@ export class SqliteTestStore implements TestStore {
       ).length > 0
     )
   }
+
+  taskUnchecked(runId: string, since: number): boolean {
+    return (
+      this.#all(
+        `SELECT 1 FROM actions a WHERE a.run_id = ? AND a.kind = 'run_task' AND a.created_at >= ?
+          AND a.delivery IS NOT 'not_sent' AND NOT EXISTS (
+            SELECT 1 FROM observations o WHERE o.run_id = a.run_id AND o.window_id = 'system' AND o.complete = 1
+              AND o.created_at > a.updated_at) LIMIT 1`,
+        runId,
+        since,
+      ).length > 0
+    )
+  }
 }

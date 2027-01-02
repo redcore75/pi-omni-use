@@ -17,7 +17,7 @@ RUN apt-get update \
   && rm -rf /var/lib/apt/lists/* /root/.npm
 # 드라이버는 로그인할 때 생기는 /run/user/<uid>가 없으면 조작을 거부한다
 RUN userdel --remove ubuntu && useradd --create-home --uid 1000 omni \
-  && install -d -m 700 -o omni -g omni /run/user/1000 /data /home/omni/.pi /home/omni/.local /home/omni/.local/share /home/omni/.local/share/pi-omni-use \
+  && install -d -m 700 -o omni -g omni /run/user/1000 /data /home/omni/.pi /home/omni/.pi/agent /home/omni/.local /home/omni/.local/share /home/omni/.local/share/pi-omni-use \
   && install -d /work
 COPY docker/start.sh /usr/local/bin/omni-start
 ENV LANG=C.UTF-8 PI_OMNI_USE_ENVIRONMENT=docker QT_ACCESSIBILITY=1

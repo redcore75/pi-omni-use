@@ -34,4 +34,7 @@ test('암호 입력란과 허용 목록에 없는 키는 거부한다', () => {
   assert.equal(key('primary+v', true), 'allow')
   assert.equal(key('Primary+S'), 'allow')
   assert.equal(key('enter'), 'approve')
+  // 버튼에 포커스가 있으면 누르기와 같다
+  assert.equal(key('Space'), 'approve')
+  assert.equal(verdict({ args: { action: 'key', keys: 'space' }, nodes: [button('주문 결제')] }), 'approve')
 })

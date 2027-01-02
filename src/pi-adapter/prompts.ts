@@ -25,9 +25,9 @@ export const testMessage = (summary: string | undefined): string =>
 const webPages = (pages: readonly string[]): string[] =>
   pages.length
     ? [
-        `Web pages for web_debug: ${pages.join(', ')}`,
-        'Use web_debug only if the user asks for the cause of a web error, or the screen alone cannot explain a blank page, endless loading or a click without effect.',
-        'Call cu_observe with mode web_debug, the page ID as targetId and a reason. It opens the page from the start in a separate test browser and reports webErrors. To go back, observe the target app again.',
+        'Work in the target app. If its observation already has the answer, finish without web_debug.',
+        'Only if the target app shows a blank page, endless loading or a click without effect, or the user asks for the cause of a web error, call cu_observe with mode web_debug, a page ID as targetId and a reason. It opens the page from the start in a separate test browser and reports webErrors. To go back, observe the target app again.',
+        `Page IDs for web_debug: ${pages.join(', ')}`,
       ]
     : []
 

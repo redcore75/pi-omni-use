@@ -109,7 +109,13 @@ export const PlanParams = Type.Object({
   expected: Text(500, 'What must be true at the end.'),
   checkText: Text(200, 'Exact text the window shows only if the case passes. Code checks it. Leave out if unsure.'),
   source: Text(300, 'Where the documents say so: path#section from cu_docs.'),
-  dependsOn: Type.Optional(Type.Integer({ minimum: 1, description: 'Number of a case that must pass first.' })),
+  dependsOn: Type.Optional(
+    Type.Integer({
+      minimum: 1,
+      description:
+        'Number of a case that must pass first. This case continues from the screen it leaves, so use each number once. Otherwise write those steps again.',
+    }),
+  ),
   caseNumber: Type.Optional(Type.Integer({ minimum: 1, description: 'For remove_case.' })),
 })
 

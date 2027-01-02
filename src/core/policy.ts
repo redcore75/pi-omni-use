@@ -42,7 +42,9 @@ export function decide({ args, nodes, sensitiveTarget, browserUi, allowClipboard
   if (args.action === 'key') {
     const keys = args.keys?.toLowerCase() ?? ''
     if (!KEYS.has(keys) && !(allowClipboard && CLIPBOARD_KEYS.has(keys))) return { kind: 'deny' }
-    if (keys === 'enter' || keys === 'delete') return { kind: 'approve', effect: '제출이나 삭제가 실행될 수 있음' }
+    // 버튼에 포커스가 있으면 Space는 누르기와 같다. 포커스가 어디 있는지는 확실하지 않다
+    if (keys === 'enter' || keys === 'delete' || keys === 'space')
+      return { kind: 'approve', effect: '제출이나 삭제가 실행될 수 있음' }
   }
   // 실제 키보드로 입력하면 줄바꿈이 Enter가 되어 메시지가 전송될 수 있다
   if (args.action === 'type' && /[\r\n\t]/.test(args.text ?? '')) {

@@ -40,9 +40,9 @@ export class RoutingDriver implements DesktopDriver {
     this.#o = options
   }
 
-  async prepare(targetId: string, options: CallOptions): Promise<void> {
-    // 앱을 조작하다가 왔으면 처음부터 재현한다
-    const fresh = this.#web === false
+  async prepare(targetId: string, options: CallOptions & { fresh?: boolean }): Promise<void> {
+    // 부르는 쪽이 정하지 않았고 앱을 조작하다가 왔으면 처음부터 재현한다
+    const fresh = options.fresh ?? this.#web === false
     this.#web = this.#o.isWeb(targetId)
     this.#shown = undefined
     if (this.#web) await this.#o.browser.prepare(targetId, { ...options, fresh })

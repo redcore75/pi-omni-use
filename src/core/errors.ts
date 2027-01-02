@@ -33,9 +33,12 @@ export type ErrorCode = keyof typeof NEXT
 /** 조회 실패. 조작 경로에서는 던지지 않고 delivery로 돌려준다 */
 export class CuError extends Error {
   readonly code: ErrorCode
-  constructor(code: ErrorCode, detail?: string) {
+  /** 기본 안내 대신 모델에 보낼 다음 행동 */
+  readonly next: string
+  constructor(code: ErrorCode, detail?: string, next: string = NEXT[code]) {
     super(detail ? `${code}: ${detail}` : code)
     this.code = code
+    this.next = next
   }
 }
 

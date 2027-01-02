@@ -64,7 +64,8 @@ export type Place = { ref: string } | { windowPoint: Point }
 export type ActionRequest =
   | { kind: 'click' | 'double_click' | 'right_click'; at: Place }
   | { kind: 'type'; text: string; ref?: string }
-  | { kind: 'key'; keys: string }
+  /** ref가 있으면 그 요소에 포커스를 두고 누른다. 지원하지 않는 드라이버는 지금 포커스에 보낸다 */
+  | { kind: 'key'; keys: string; ref?: string }
   | { kind: 'scroll'; direction: 'up' | 'down' | 'left' | 'right'; amount: number; ref?: string }
   | { kind: 'drag'; from: Place; to: Place }
   | { kind: 'focus_window' }
@@ -106,8 +107,8 @@ export interface WebReport {
 }
 
 export interface DesktopDriver {
-  /** 실행을 시작하거나 재개하거나 대상을 바꿀 때 부른다. 웹 대상이면 전용 브라우저를 준비한다 */
-  prepare?(targetId: string, options: CallOptions): Promise<void>
+  /** 실행을 시작하거나 재개하거나 대상을 바꿀 때 부른다. 웹 대상이면 전용 브라우저를 준비한다. fresh이면 시작 주소부터 열고 앞 탭을 닫는다. false면 열려 있는 페이지를 이어 쓴다 */
+  prepare?(targetId: string, options: CallOptions & { fresh?: boolean }): Promise<void>
   /** 마지막으로 부른 뒤에 생긴 웹 오류. 웹을 다루지 않으면 없다 */
   takeWebErrors?(): WebReport
   capabilities(options: CallOptions): Promise<Capabilities>

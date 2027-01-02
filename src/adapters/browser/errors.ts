@@ -92,6 +92,12 @@ export class ErrorCollector {
     this.#lostAt = undefined
   }
 
+  /** 모은 오류만 버린다. 연결이 끊겼던 기록은 남긴다 */
+  clear(): void {
+    this.#errors = new Map()
+    this.#requests.clear()
+  }
+
   take(): WebReport {
     if (this.#lostAt !== undefined) {
       this.connected()

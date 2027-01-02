@@ -482,7 +482,7 @@ function toRequest(args: ActArgs, at: { from: Place | undefined; to: Place | und
     case 'type':
       return { kind: 'type', text: must(args.text), ...element }
     case 'key':
-      return { kind: 'key', keys: must(args.keys).toLowerCase() }
+      return { kind: 'key', keys: must(args.keys).toLowerCase(), ...element }
     case 'scroll':
       return { kind: 'scroll', direction: must(args.direction), amount: args.amount ?? SCROLL_STEPS, ...element }
     case 'drag':

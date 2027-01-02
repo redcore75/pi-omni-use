@@ -49,6 +49,7 @@ test('T19 이유를 적은 요청만 상세 웹 테스트로 바꾸고, 앱을 �
   assert.equal((await f.observe({})).error, 'POLICY_DENIED')
   assert.match((await f.observe({ mode: 'web_debug' })).detail, /reason/)
   assert.match((await f.observe({ targetId: 'app', mode: 'web_debug' })).detail, /web page/)
+  await f.observe({ targetId: 'app' })
   const seen = await f.observe({ mode: 'web_debug', reason: '빈 화면 password=abcd1234' })
   assert.equal(seen.targetId, 'shop')
   assert.ok(seen.elements.length > 0)
@@ -60,6 +61,15 @@ test('T19 이유를 적은 요청만 상세 웹 테스트로 바꾸고, 앱을 �
   assert.equal((await f.observe({ targetId: 'app' })).targetId, 'app')
   assert.deepEqual(f.prepared, ['app', 'shop', 'app'])
   assert.equal(f.controller.run?.physicalInput, true)
+})
+
+test('T19 지금 앱을 보지도 않고 상세 웹 테스트로 바꾸지 않는다', async () => {
+  const f = web()
+  await f.start()
+  assert.match((await f.observe({ mode: 'web_debug', reason: '공지 확인' })).detail, /targetId app/)
+  assert.deepEqual(f.prepared, ['app'])
+  await f.observe({ targetId: 'app' })
+  assert.equal((await f.observe({ mode: 'web_debug', reason: '빈 화면' })).targetId, 'shop')
 })
 
 test('T19 설정이 manual이면 모델이 바꿀 수 없고, 등록하지 않은 대상은 거부한다', async () => {
@@ -74,6 +84,7 @@ test('T19 브라우저를 켜지 못해도 앱을 조작하던 실행은 이어 
   const f = web()
   await f.start()
   f.prepare.fail = new CuError('BROWSER_DEBUG_REQUIRED', 'Chrome을 설치하세요.')
+  await f.observe({ targetId: 'app' })
   const failed = await f.observe({ mode: 'web_debug', reason: 'x' })
   assert.equal(failed.error, 'BROWSER_DEBUG_REQUIRED')
   assert.doesNotMatch(JSON.stringify(failed), /설치/)
@@ -93,7 +104,8 @@ test('시작할 때 브라우저를 켜지 못하면 실행을 만들지 않는�
 test('재개하면 시작할 때의 대상으로 돌아간다', async () => {
   const f = web()
   const { runId } = await f.start()
-  await f.observe({ mode: 'web_debug', reason: 'x' })
+  await f.observe({ targetId: 'app' })
+  assert.equal((await f.observe({ mode: 'web_debug', reason: 'x' })).targetId, 'shop')
   f.controller.pause('user')
   await f.controller.resume(runId, 'h', new Map())
   assert.equal(f.controller.run?.targetId, 'app')
@@ -126,6 +138,8 @@ test('관측에서 보지 않은 창으로 바꿀 수 있다', async () => {
   }
   const { id, seen } = await f.look()
   assert.deepEqual(seen.otherWindows, [{ id: 'w2', title: '저장' }])
+  // 창의 ID를 대상으로 적으면 꺼내는 방법을 알린다
+  assert.match((await f.observe({ targetId: 'w2' })).detail, /not a target.*focus_window and windowId w2/)
   const moved = await f.act({ action: 'focus_window', observationId: id, windowId: 'w2' })
   assert.equal(moved.ok, true)
   assert.equal(moved.observation.window.id, 'w2')
@@ -133,6 +147,61 @@ test('관측에서 보지 않은 창으로 바꿀 수 있다', async () => {
   const { id: now, el } = await f.look()
   const wrong = { action: 'click', observationId: now, windowId: 'w1', elementId: el('저장') } as const
   assert.equal((await f.act(wrong)).error, 'STALE_OBSERVATION')
+})
+
+test('T21 조작으로 새 창이 뜨면 알린다', async () => {
+  const f = web()
+  await f.start()
+  f.driver.onAct = () => void f.driver.windows.push({ ...f.driver.windows[0]!, id: 'w9', title: '권한', active: false })
+  const first = await f.look()
+  const opened = await f.act({ action: 'click', observationId: first.id, elementId: first.el('저장') })
+  assert.deepEqual(opened.newWindows, [{ id: 'w9', title: '권한' }])
+  assert.match(opened.hint, /focus_window/)
+  // 이미 알린 창은 되풀이하지 않는다
+  f.driver.onAct = () => undefined
+  f.controller.newTurn()
+  const next = await f.look()
+  const again = await f.act({ action: 'click', observationId: next.id, elementId: next.el('저장') })
+  assert.equal(again.newWindows, undefined)
+  // 조작의 결과를 확인한 뒤에 뜬 창은 다음 관측에서 알린다
+  f.driver.windows.push({ ...f.driver.windows[0]!, id: 'w10', title: '늦은 창', active: false })
+  const late = await f.observe({ targetId: 'app' })
+  assert.deepEqual(late.newWindows, [{ id: 'w10', title: '늦은 창' }])
+})
+
+test('T25 글자가 있던 입력란에 넣으면 뒤에 붙었다고 알린다', async () => {
+  const f = web()
+  f.driver.nodes = [
+    { ...button('수량'), role: 'textfield', value: '1' },
+    { ...button('이름'), role: 'textfield', value: '' },
+  ]
+  f.driver.onAct = (r) => {
+    const field = f.driver.nodes.find((n) => r.kind === 'type' && n.ref === r.ref)
+    if (field && r.kind === 'type') field.value += r.text
+    return undefined
+  }
+  await f.start()
+  const first = await f.look()
+  const type = (observationId: string, elementId: string) =>
+    f.act({ action: 'type', text: '4', observationId, elementId })
+  assert.match((await type(first.id, first.el('수량'))).field, /added after it/)
+  f.controller.newTurn()
+  const next = await f.look()
+  assert.equal((await type(next.id, next.el('이름'))).field, undefined)
+})
+
+test('T25 전체를 바꿔 넣었으면 값이 길거나 앱이 꾸며도 붙었다고 알리지 않는다', async () => {
+  const f = web()
+  f.driver.nodes = [{ ...button('수량'), role: 'textfield', value: '1' }]
+  await f.start()
+  for (const shown of ['가'.repeat(100), '1000 원']) {
+    f.driver.onAct = () => void (f.driver.nodes[0]!.value = shown)
+    f.controller.newTurn()
+    const { id, el } = await f.look()
+    const text = shown.replace(' 원', '')
+    const reply = await f.act({ action: 'type', text, observationId: id, elementId: el('수량') })
+    assert.deepEqual([reply.delivery === 'not_sent', reply.field], [false, undefined])
+  }
 })
 
 test('T21 브라우저 창은 닫기만 묻지 않고, 두 번 실패하면 사용자에게 맡긴다', async () => {
@@ -151,6 +220,24 @@ test('T21 브라우저 창은 닫기만 묻지 않고, 두 번 실패하면 사�
   await f.act({ action: 'click', observationId: second.id, elementId: second.el('저장') })
   assert.match(f.asked[0]!, /브라우저의 설정이나 권한/)
   assert.deepEqual([f.controller.run?.state, f.controller.run?.stateReason], ['PAUSED', 'browser_window'])
+})
+
+test('T22 앱에서 웹으로 바꾸면 처음부터 열고, 재개할 때는 하던 페이지를 닫지 않는다', async () => {
+  const opened: unknown[] = []
+  const browser = { prepare: async (_: string, o: { fresh?: boolean }) => void opened.push(o.fresh) }
+  const isWeb = (id: string) => id === 'shop'
+  const router = new RoutingDriver({
+    desktop: new MockDriver(),
+    browser: browser as unknown as BrowserDriver,
+    isWeb,
+    assist: false,
+  })
+  const o = { deadlineMs: 1000 }
+  await router.prepare('app', o)
+  await router.prepare('shop', o)
+  await router.prepare('app', { ...o, fresh: false })
+  await router.prepare('shop', { ...o, fresh: false })
+  assert.deepEqual(opened, [true, false])
 })
 
 test('T21 브라우저 창은 모델이 고를 때만 보이고, 페이지 내용은 빼고 읽는다', async () => {
@@ -208,5 +295,5 @@ test('T21 브라우저 창은 모델이 고를 때만 보이고, 페이지 내�
 
 test('웹 페이지를 등록했을 때만 바꾸는 방법을 알린다', () => {
   assert.doesNotMatch(startMessage('g', 'app'), /web_debug/)
-  assert.match(startMessage('g', 'app', undefined, ['shop']), /web_debug: shop/)
+  assert.match(startMessage('g', 'app', undefined, ['shop']), /web_debug: shop$/m)
 })

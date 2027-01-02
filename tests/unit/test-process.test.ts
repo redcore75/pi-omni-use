@@ -141,6 +141,98 @@ test('T22 코드가 글자를 확인하고, 모델의 통과와 다르면 REVIEW
   )
 })
 
+test('T25 참조 문서에 없는 확인 글자는 코드 판정에 쓰지 않는다', async () => {
+  const f = setup({ docs: docsOf({ 'rules.md': '# 수량 제한\n벗어나면 "3개까지입니다"를 보여 준다.' }) })
+  const { runId } = await f.begin()
+  const source = 'rules.md#수량-제한'
+  assert.equal((await f.add('문서의 글자', { source, checkText: '3개까지입니다' })).note, undefined)
+  await f.add('설명문 속의 글자', { source, checkText: '"3개까지입니다" 메시지 확인' })
+  assert.match((await f.add('지어낸 글자', { source, checkText: '주문이 추가되었습니다' })).note, /not a screen text/)
+  await f.add('문서의 설명', { source, checkText: '벗어나면' })
+  assert.deepEqual(
+    f.store.tests.cases(runId).map((c) => c.checkText),
+    ['3개까지입니다', '3개까지입니다', undefined, undefined],
+  )
+})
+
+test('T22 글자로 적은 줄바꿈을 줄바꿈으로 바꾸고 경로는 그대로 둔다', async () => {
+  const f = setup()
+  const { runId } = await f.begin()
+  await f.add('줄바꿈', { steps: '1. 누른다\\n2. C:\\new를 연다' })
+  assert.equal(f.store.tests.cases(runId)[0]?.steps, '1. 누른다\n2. C:\\new를 연다')
+})
+
+test('T25 웹 케이스는 시작 주소부터 열고, 선행 케이스가 있거나 재개하면 이어서 한다', async () => {
+  const f = setup()
+  const opened: [string, boolean][] = []
+  Object.assign(f.driver, {
+    prepare: async (id: string, o: { fresh?: boolean }) => void opened.push([id, o.fresh === true]),
+  })
+  const { runId } = await f.begin()
+  await f.add('하나', { kind: 'web', priority: 1 })
+  await f.add('둘', { kind: 'web', priority: 2 })
+  await f.add('둘에 이어서', { kind: 'web', priority: 3, dependsOn: 2 })
+  opened.length = 0
+  await f.approve()
+  assert.deepEqual(opened.splice(0), [['shop', true]])
+  await f.verdict('FAIL', { repeat: true })
+  assert.deepEqual(opened.splice(0), [['shop', true]])
+  f.controller.pause('user')
+  await f.controller.resume(runId, 'h', new Map())
+  assert.ok(opened.length > 0 && opened.splice(0).every(([, fresh]) => !fresh))
+  await f.verdict('FAIL')
+  assert.deepEqual(opened.splice(0), [['shop', true]])
+  await f.verdict('PASS')
+  assert.deepEqual(opened, [])
+})
+
+test('T25 선행 케이스를 이어 쓰는 케이스는 그 바로 뒤에 한다', async () => {
+  const f = setup()
+  await f.begin()
+  await f.add('주문', { kind: 'web' })
+  await f.add('무관', { kind: 'web' })
+  await f.add('주문 취소', { kind: 'web', dependsOn: 1 })
+  await f.approve()
+  assert.match((await f.verdict('PASS')).yourTask, /Test case 3 /)
+  assert.match((await f.verdict('PASS')).yourTask, /Test case 2 /)
+})
+
+test('T25 플랜을 쓰는 동안 앱이 꺼져 있으면 없는 도구를 안내하지 않는다', async () => {
+  const f = setup()
+  await f.begin()
+  f.driver.windows = []
+  const { error, next } = f.parse(await f.controller.observe({ targetId: 'app' }))
+  assert.equal(error, 'TARGET_NOT_READY')
+  assert.match(next, /Write the plan without/)
+  assert.doesNotMatch(next, /cu_act|cu_wait/)
+})
+
+test('T26 점검하지 않은 PASS는 재개한 뒤에도 받지 않고, 점검할 수 없으면 REVIEW로 적는다', async () => {
+  const f = setup({ answers: [true, true, true, true] })
+  const { runId } = await f.begin()
+  await f.add('다시 시작', { kind: 'system', targetId: 'app' })
+  await f.approve()
+  for (const taskId of ['save', 'restart']) {
+    f.controller.newTurn()
+    assert.equal((await f.act({ action: 'run_task', taskId })).ok, true)
+    if (taskId === 'save') await f.verdict('PASS')
+  }
+  f.controller.pause('user')
+  await f.controller.resume(runId, 'h', new Map())
+  assert.match((await f.verdict('PASS')).next, /did not check the result[\s\S]*BLOCKED/)
+  assert.match((await f.verdict('PASS')).recorded, /REVIEW/)
+})
+
+test('T26 시스템 케이스가 아니면 등록한 작업을 실행하지 않는다', async () => {
+  const f = setup({ answers: [true, true] })
+  await f.begin()
+  await f.add('시작', { steps: '1. restart를 실행한다' })
+  await f.approve()
+  f.controller.newTurn()
+  assert.equal((await f.act({ action: 'run_task', taskId: 'restart' })).error, 'POLICY_DENIED')
+  assert.deepEqual(f.ran, [])
+})
+
 test('T22 다시 실행해 결과가 달라지면 둘 다 남기고 REVIEW로 적는다', async () => {
   const f = setup()
   const { runId } = await f.begin()
@@ -192,6 +284,8 @@ test('T22 플랜을 거부하면 바꿀 것을 모델에 알리고, 답하지 �
   const { runId } = await f.begin()
   await f.add('주문')
   await f.plan({ action: 'set_info', scope: '주문' })
+  // 등록한 작업이 있는데 시스템 케이스가 없으면 한 번 알린다
+  assert.match((await f.plan({ action: 'finish' })).systemCases, /kind system/)
   assert.match((await f.plan({ action: 'finish' })).next, /취소도 넣어 주세요/)
   assert.equal(f.flow.phase(runId), 'PLAN')
   assert.equal((await f.plan({ action: 'finish' })).error, 'SESSION_UNAVAILABLE')
@@ -303,18 +397,26 @@ test('T26 등록한 점검만 읽고, 작업은 매번 승인받고, 백업과 �
   const first = await f.approve()
   assert.match(first.yourTask, /백업: 설정 백업[\s\S]*run_task and taskId save/)
   assert.match((await f.verdict('PASS')).next, /has not succeeded/)
+  // 백업하기 전에는 다른 작업을 실행하지 않는다
+  assert.match((await task('restart')).detail, /only the task save/)
   assert.equal((await task('save')).ok, true)
   assert.match(f.asked.at(-1)!, /save: 설정 백업/)
   const middle = await f.verdict('PASS')
   assert.match(middle.yourTask, /How to test a service[\s\S]*/)
   assert.match(middle.yourTask, /Registered tasks: restart \(다시 시작\)\n/)
   assert.deepEqual(f.flow.unrestored(runId), ['load'])
+  assert.match((await task('load')).detail, /own cases/)
   const before = f.ran.length
   assert.equal((await task('restart')).error, 'APPROVAL_DENIED')
   assert.equal((await task('format')).error, 'POLICY_DENIED')
   assert.equal(f.ran.length, before)
   const done = await task('restart')
   assert.deepEqual([done.ok, done.exitCode, done.output], [true, 0, 'done'])
+  // 작업의 종료 코드만으로 통과시키지 않는다. mode를 빠뜨린 점검도 점검으로 실행한다
+  assert.match((await f.verdict('PASS')).next, /did not check the result[\s\S]*status/)
+  f.controller.newTurn()
+  f.results.push({ started: true, exitCode: 0, output: 'running' })
+  assert.equal(f.parse(await f.controller.observe({ targetId: 'app', query: 'status' })).output, 'running')
   assert.match((await f.verdict('PASS', { evidenceIds: ['obs-없음'] })).yourTask, /복원: 설정 복원/)
   assert.equal((await task('load')).ok, true)
   await f.verdict('PASS')
