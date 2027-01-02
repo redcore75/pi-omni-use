@@ -206,15 +206,20 @@ try {
   await check('T27-07 조작 도중 마우스가 움직임', true, async ({ look, act, controller }) => {
     const v = await look()
     // 사람 대신 드라이버로 마우스를 옮긴다. 화면이 바뀌지 않는 버튼이라 누른 뒤 확인하는 시간이 길다
-    const sent = act({ action: 'click', observationId: v.id, elementId: v.el('끌기') })
-    while ((await clicks()) === 0 && controller.run?.state === 'RUNNING') await sleep(20)
+    // 드라이버가 답한 뒤에 옮긴다. 그 전에 옮기면 제품이 옮긴 자리를 기준으로 삼아 알아채지 못한다
+    const send = real.act.bind(real)
+    let answered = false
+    real.act = (...q) => send(...q).finally(() => (answered = true))
+    const sent = act({ action: 'click', observationId: v.id, elementId: v.el('끌기') }).finally(() => (real.act = send))
+    while (!answered && controller.run?.state === 'RUNNING') await sleep(20)
     const at = await real.pointer!({ deadlineMs: 2_000 })
-    await real.call(['--headed', 'mouse-move', '--xy', `${Math.round(at!.x) + 80},${Math.round(at!.y) + 40}`], {
-      deadlineMs: 2_000,
-    })
+    // 왼쪽 모니터의 좌표는 음수라서 =로 붙여야 옵션으로 읽히지 않는다
+    const to = `${Math.round(at!.x) + 80},${Math.round(at!.y) + 40}`
+    const moved = await real.call(['--headed', 'mouse-move', `--xy=${to}`], { deadlineMs: 2_000 })
     const a = await sent
     const w = await act({ action: 'click', observationId: v.id, elementId: v.el('저장') })
     return {
+      마우스옮김: [moved.kind === 'answer' && moved.ok, true],
       상태: [controller.run?.state, 'PAUSED'],
       이유: [controller.run?.stateReason, 'USER_TAKEOVER'],
       첫조작: a.error ?? a.note ?? a.ok,
