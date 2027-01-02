@@ -16,7 +16,7 @@ import type {
   Tree,
   WindowInfo,
 } from '../../core/ports.ts'
-import type { TargetConfig } from '../../schemas/config.ts'
+import type { DesktopTargetConfig } from '../../schemas/config.ts'
 import type { ReadScreenLock } from '../windows/session.ts'
 import { isObject, type Json, markUndrawn, nodesIn, rectOf, scrollAreaOf, str, textsIn } from './agent-desktop-tree.ts'
 import { decodePng, encodePng, padBorder, type Pixels, trimShadow } from '../png.ts'
@@ -81,7 +81,7 @@ export interface DriverOptions {
   prefix?: string[]
   /** 드라이버 상태를 둘 곳. 기본값(~/.agent-desktop)을 쓰지 않는다 */
   home: string
-  targets: TargetConfig[]
+  targets: DesktopTargetConfig[]
   platform: NodeJS.Platform
   env: NodeJS.ProcessEnv
   capturePath(): string
@@ -97,6 +97,8 @@ export interface DriverOptions {
   covered?(windowId: string, at: Point, deadlineMs: number): Promise<boolean>
   /** Windows와 Linux의 화면 잠금. 드라이버는 알려 주지 않는다. Windows에서는 잠긴 동안에도 클릭을 보낸다(드라이버 매핑 G11) */
   screenLock?: ReadScreenLock
+  /** 앱이 아니라 프로세스로 창을 고르는 대상. 전용 브라우저에 쓴다. 등록한 앱이면 없다 */
+  pidOf?(targetId: string): number | undefined
   /** 마우스의 현재 위치 */
   pointer?(deadlineMs: number): Promise<Point>
 }
@@ -264,6 +266,8 @@ export class AgentDesktopDriver implements DesktopDriver {
     targetId: string,
     options: { deadlineMs: number; signal?: AbortSignal },
   ): Promise<(w: Json) => boolean> {
+    const pid = this.#o.pidOf?.(targetId)
+    if (pid) return (w) => w.pid === pid
     const app = this.#target(targetId)
     if (this.#o.platform === 'linux') {
       const pids = await this.#o.pidsOfClass?.(app, options.deadlineMs).catch(() => undefined)

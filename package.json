@@ -39,6 +39,7 @@
     "perf": "node --disable-warning=ExperimentalWarning scripts/perf/run.ts",
     "test:e2e": "node --disable-warning=ExperimentalWarning scripts/spike/driver/product.ts",
     "test:e2e:x11": "docker build -q -t pi-omni-use-x11 -f scripts/spike/driver/x11/Dockerfile . && docker run --rm --init --network none pi-omni-use-x11 -- npm run --silent test:e2e",
+    "test:docker": "docker build -q -t pi-omni-use-test --target test -f docker/Dockerfile . && docker run --rm --init --network none --shm-size 1g --cap-drop ALL --security-opt no-new-privileges --security-opt seccomp=docker/seccomp.json pi-omni-use-test",
     "docs:check": "node scripts/check-docs.mjs",
     "check": "npm run format:check && npm run typecheck && npm test && npm run test:integration && npm run docs:check"
   },
@@ -47,7 +48,8 @@
     "typebox": "*"
   },
   "dependencies": {
-    "agent-desktop": "1.4.1"
+    "agent-desktop": "1.4.1",
+    "playwright-core": "1.66.1"
   },
   "devDependencies": {
     "@earendil-works/pi-ai": "1.12.0",

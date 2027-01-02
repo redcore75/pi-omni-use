@@ -24,7 +24,7 @@ import {
 } from '../../../src/adapters/drivers/agent-desktop.ts'
 import { osExtras } from '../../../src/adapters/platform.ts'
 import { CuError } from '../../../src/core/errors.ts'
-import type { TargetConfig } from '../../../src/schemas/config.ts'
+import type { DesktopTargetConfig } from '../../../src/schemas/config.ts'
 import { CHECKS, type Finding, runChecks, summarize, TARGET, type Trial, trialWindow } from './checks.ts'
 import type { IndicatorProcess } from '../../../src/adapters/indicator.ts'
 import { MacIndicator } from '../../../src/adapters/macos/indicator.ts'
@@ -133,7 +133,7 @@ async function trial(
   const dir = realpathSync(mkdtempSync(join(tmpdir(), 'omni-driver-')))
   const home = join(dir, 'driver')
   const command = bundledDriver()
-  const app = (id: string, path: string): TargetConfig => ({
+  const app = (id: string, path: string): DesktopTargetConfig => ({
     id,
     kind: 'desktop',
     app: { windows: { path }, macos: { bundleId: BUNDLE_ID }, x11: { wmClass: WM_CLASS } },

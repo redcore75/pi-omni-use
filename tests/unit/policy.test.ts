@@ -8,6 +8,7 @@ const verdict = (input: Partial<PolicyInput>) =>
     args: { action: 'click' },
     nodes: [button('열기')],
     sensitiveTarget: false,
+    browserUi: false,
     allowClipboard: false,
     ...input,
   }).kind

@@ -15,17 +15,30 @@ const CLIPBOARD_KEYS = new Set(['primary+c', 'primary+x', 'primary+v'])
 const RISKY =
   /결제|구매|주문|송금|이체|전송|보내기|제출|삭제|제거|지우기|초기화|권한|허용|동의|pay|buy|purchase|order|checkout|transfer|send|submit|delete|remove|erase|reset|allow|grant|agree/i
 
+/** 브라우저가 띄운 제안을 저장하거나 허용하지 않고 닫는 버튼 */
+const DISMISS =
+  /^(닫기|취소|차단|거부|안 ?함|저장 ?안 ?함|사용 ?안 ?함|나중에|아니요|close|cancel|dismiss|block|deny|never|no|not now|no thanks|don['’]t (save|allow))$/i
+
 export interface PolicyInput {
   args: ActArgs
   /** 요소로 지정한 대상. 좌표로 지정했으면 없다 */
   nodes: TreeNode[]
   /** 터미널처럼 입력마다 승인받을 대상 */
   sensitiveTarget: boolean
+  /** 페이지 밖의 브라우저 창 */
+  browserUi: boolean
   allowClipboard: boolean
 }
 
-export function decide({ args, nodes, sensitiveTarget, allowClipboard }: PolicyInput): Verdict {
+export function decide({ args, nodes, sensitiveTarget, browserUi, allowClipboard }: PolicyInput): Verdict {
   if (nodes.some((node) => node.secure)) return { kind: 'deny' }
+  if (browserUi && args.action !== 'focus_window') {
+    // 주소창에 입력하면 등록하지 않은 주소를 열 수 있다. 닫고 거부하는 것만 묻지 않는다
+    if (!/^(click|scroll)$/.test(args.action)) return { kind: 'deny' }
+    if (args.action === 'click' && !(nodes.length === 1 && nodes[0] && DISMISS.test(nodes[0].name.trim())))
+      return { kind: 'approve', effect: '브라우저의 설정이나 권한이 바뀔 수 있음' }
+  }
+  if (args.action === 'run_task') return { kind: 'approve', effect: '등록한 작업이 이 PC의 상태를 바꿈' }
   if (args.action === 'key') {
     const keys = args.keys?.toLowerCase() ?? ''
     if (!KEYS.has(keys) && !(allowClipboard && CLIPBOARD_KEYS.has(keys))) return { kind: 'deny' }

@@ -3,8 +3,12 @@ import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { type ExtensionAPI, type ExtensionContext, resizeImage } from '@earendil-works/pi-coding-agent'
+import { DocFolder } from '../adapters/docs.ts'
+import { systemRunner } from '../adapters/system-runner.ts'
 import { cropPng, pngSize } from '../adapters/png.ts'
 import { isSensitiveApp } from '../adapters/sensitive-apps.ts'
+import { BrowserDriver, type BrowserOptions } from '../adapters/browser/page-driver.ts'
+import { RoutingDriver } from '../adapters/browser/router.ts'
 import { AgentDesktopDriver, bundledDriver } from '../adapters/drivers/agent-desktop.ts'
 import { osExtras, osIndicator } from '../adapters/platform.ts'
 import { type KeepAwake, osKeepAwake } from '../adapters/power.ts'
@@ -14,19 +18,26 @@ import { Controller } from '../core/controller.ts'
 import { CuError } from '../core/errors.ts'
 import type { AwakeHold, Clock, ControlIndicator, DesktopDriver } from '../core/ports.ts'
 import { isEnded, type Run } from '../core/run.ts'
-import { type Config, loadConfig, type TargetConfig } from '../schemas/config.ts'
+import { type Config, desktopTargets, isWeb, loadConfig, type TargetConfig } from '../schemas/config.ts'
 import { cleanUp, EvidenceFiles, removeStrayCaptures } from '../store/evidence.ts'
 import { appDirectory, dataDirProblem, freeBytes, makePrivate } from '../store/paths.ts'
 import { SqliteStore } from '../store/sqlite.ts'
+import { TestProcess } from '../workflows/test-process.ts'
 import { modelProblem } from './model.ts'
 import { cleanupNotice, deadlineNotice, pauseNotice } from './notices.ts'
-import { TOOL_NAMES, type ToolReply } from './tools.ts'
+import { finishTest, savePlan } from './test-files.ts'
+import { PLAN_TOOLS, TEST_TOOLS, TOOL_NAMES, type ToolReply } from './tools.ts'
 
 const HEARTBEAT_MS = 10_000
+const ASK_MS = 60_000
+const TOOLS = { NONE: TOOL_NAMES, PLAN: PLAN_TOOLS, TEST: TEST_TOOLS, DONE: TEST_TOOLS }
 
 export interface Overrides {
   appDir?: string
+  /** 데스크톱 드라이버. 웹 대상이 있으면 페이지 드라이버와 함께 쓴다 */
   driver?: DesktopDriver
+  /** 시험에서 창 없는 브라우저를 켤 때 쓴다 */
+  browser?: Partial<BrowserOptions>
   indicator?: ControlIndicator
   keepAwake?: KeepAwake
   /** 주기 검사 간격 */
@@ -53,10 +64,17 @@ export class Session {
   readonly #indicator: ControlIndicator | undefined
   readonly #keepAwake: KeepAwake | undefined
   #hold: AwakeHold | undefined
+  /** 멈춘 동안에도 사용자가 로그인할 수 있게 켜 둔다 */
+  #browser: { key: string; driver: BrowserDriver } | undefined
+  #router: RoutingDriver | undefined
+  /** 지금 실행의 테스트 프로세스와 참조 문서 */
+  tests: TestProcess | undefined
+  docs: DocFolder | undefined
   /** 같은 Pi에서 재개할 때 다시 묻지 않도록 기억한 답 */
   #awake: { runId: string | undefined; wanted: boolean } | undefined
   #store: SqliteStore | undefined
   #previousTools: string[] | undefined
+  #phase: keyof typeof TOOLS | undefined
   #ctx: ExtensionContext | undefined
   #timer: NodeJS.Timeout | undefined
   /** 잠금이나 절전이 끝나 이어 갈 수 있을 때 부른다. 사용자에게 묻고 재개한다 */
@@ -71,8 +89,15 @@ export class Session {
     // 모의 드라이버로 실행할 때는 실제 화면에 표시하지 않는다
     const warn = (message: string) => this.#ctx?.ui.notify(message, 'warning')
     this.#indicator = overrides.indicator ?? (overrides.driver ? undefined : osIndicator(process.platform, warn))
-    this.#keepAwake = overrides.keepAwake ?? (overrides.driver ? undefined : osKeepAwake(process.platform, process.env))
+    // 컨테이너 안에서는 PC의 절전을 막을 수 없다
+    const real = !overrides.driver && this.environment === 'local'
+    this.#keepAwake = overrides.keepAwake ?? (real ? osKeepAwake(process.platform, process.env) : undefined)
     this.appDir = overrides.appDir ?? appDirectory(process.platform, process.env)
+  }
+
+  /** Docker용 시작 명령이 정한다. 모델이나 설정으로 바꿀 수 없다 */
+  get environment(): 'local' | 'docker' {
+    return process.env.PI_OMNI_USE_ENVIRONMENT === 'docker' ? 'docker' : 'local'
   }
 
   get configPath(): string {
@@ -135,23 +160,72 @@ export class Session {
   }
 
   driver(config: Config, root = this.appDir): DesktopDriver {
-    if (this.#overrides.driver) return this.#overrides.driver
-    return this.agentDesktop(config, root)
+    const desktop = this.#overrides.driver ?? this.agentDesktop(config, root)
+    const targets = config.targets.filter(isWeb)
+    this.#router = undefined
+    if (targets.length === 0) return desktop
+    this.#router = new RoutingDriver({
+      desktop,
+      browser: this.#openBrowser(config, root),
+      isWeb: (id) => targets.some((t) => t.id === id),
+      assist: config.browser.desktopAssist,
+    })
+    return this.#router
+  }
+
+  /** 설정이 그대로면 켜 둔 브라우저를 이어 쓴다 */
+  #openBrowser(config: Config, root: string): BrowserDriver {
+    const { allowedOrigins, debugBrowsers } = config.browser
+    const targets = config.targets.filter(isWeb)
+    const key = JSON.stringify([targets, allowedOrigins, debugBrowsers])
+    if (this.#browser?.key === key) return this.#browser.driver
+    void this.#browser?.driver.close()
+    const ui = () => (this.#ctx?.hasUI ? this.#ctx.ui : undefined)
+    const driver = new BrowserDriver({
+      targets,
+      allowedOrigins,
+      browsers: debugBrowsers,
+      profiles: join(makePrivate(this.appDir), 'browser'),
+      platform: process.platform,
+      env: process.env,
+      capturePath: () => this.#capturePath(root),
+      imageSize: pngSize,
+      askOrigin: async (origin) =>
+        ui()?.confirm(
+          '등록하지 않은 주소로 이동했습니다. 읽고 조작하게 할까요?',
+          `${origin}\n이번 실행에서만 허용합니다. 로그인 페이지이면 거부하고 직접 로그인하세요.`,
+          { timeout: ASK_MS },
+        ),
+      chooseFile: async () =>
+        (await ui()?.input('페이지가 올릴 파일을 요구합니다. 파일의 절대 경로', '비우면 올리지 않습니다'))?.trim(),
+      ...this.#overrides.browser,
+    })
+    this.#browser = { key, driver }
+    return driver
+  }
+
+  async #closeBrowser(): Promise<void> {
+    const open = this.#browser
+    this.#browser = undefined
+    await open?.driver.close()
+  }
+
+  /** 저장 위치가 빠졌으면 그 자리에 새 폴더를 만들지 않는다 */
+  #capturePath(root: string): string {
+    const at = this.controller?.run?.dataRoot ?? root
+    if (!existsSync(at)) throw new CuError('STORAGE_UNAVAILABLE')
+    return join(makePrivate(join(at, 'captures')), `${randomUUID()}.png`)
   }
 
   agentDesktop(config: Config, root = this.appDir): AgentDesktopDriver {
     return new AgentDesktopDriver({
       command: bundledDriver(),
       home: join(this.appDir, 'driver'),
-      targets: config.targets,
+      targets: desktopTargets(config),
       platform: process.platform,
       env: process.env,
-      // 저장 위치가 빠졌으면 그 자리에 새 폴더를 만들지 않는다
-      capturePath: () => {
-        const at = this.controller?.run?.dataRoot ?? root
-        if (!existsSync(at)) throw new CuError('STORAGE_UNAVAILABLE')
-        return join(makePrivate(join(at, 'captures')), `${randomUUID()}.png`)
-      },
+      capturePath: () => this.#capturePath(root),
+      pidOf: (id) => (config.targets.some((t) => t.id === id && isWeb(t)) ? this.#browser?.driver.pid : undefined),
       imageSize: pngSize,
       ...osExtras(process.platform, process.env),
     })
@@ -181,12 +255,26 @@ export class Session {
   }
 
   /** 실행을 시작하거나 이어 가기 전에 설정과 자원을 준비한다 */
-  prepare(ctx: ExtensionContext): { controller: Controller; config: Config; dataRoot: string; configHash: string } {
+  prepare(
+    ctx: ExtensionContext,
+    docsDir?: string | null,
+  ): { controller: Controller; config: Config; dataRoot: string; configHash: string } {
     this.assertFree(ctx)
     const config = this.loadConfig(ctx)
     const dataRoot = this.dataRoot(config)
+    this.docs = docsDir ? new DocFolder(docsDir, config.test) : undefined
     this.#ctx = ctx
     this.config = config
+    const newId = (prefix: string) => `${prefix}-${randomUUID().slice(0, 8)}`
+    this.tests = new TestProcess({
+      store: this.store().tests,
+      clock: systemClock,
+      targets: config.targets,
+      checks: config.test.systemChecks,
+      tasks: config.test.systemTasks,
+      newId,
+      docs: this.docs,
+    })
     this.controller = new Controller({
       store: this.store(),
       driver: this.driver(config, dataRoot),
@@ -195,9 +283,13 @@ export class Session {
       config,
       pid: process.pid,
       hash,
-      newId: (prefix) => `${prefix}-${randomUUID().slice(0, 8)}`,
+      newId,
+      tests: this.tests,
+      system: systemRunner(process.env),
+      showPlan: (run) => savePlan(this, run, config),
+      askText: async (title) => (this.#ctx?.hasUI ? this.#ctx.ui.input(title) : undefined),
       isSensitive: (id) => {
-        const app = config.targets.find((t) => t.id === id)?.app
+        const app = desktopTargets(config).find((t) => t.id === id)?.app
         return [app?.windows?.path, app?.macos?.bundleId, app?.x11?.wmClass].some(
           (name) => name && isSensitiveApp(name),
         )
@@ -214,6 +306,7 @@ export class Session {
         return image ? { data: image.data, mimeType: image.mimeType } : undefined
       },
       onState: (run) => this.#onState(run),
+      notify: (message) => this.#ctx?.ui.notify(message, 'info'),
       onPoint: async (at) => this.#indicator?.point(at),
       onSlowModel: (seconds, stopped) => {
         if (stopped) return this.#ctx?.abort()
@@ -223,7 +316,8 @@ export class Session {
         )
       },
       onWindow: async (windowId) => {
-        if (this.controller?.run?.state === 'RUNNING') await this.#indicator?.show(windowId)
+        const window = this.#router ? await this.#router.osWindow(windowId) : windowId
+        if (window && this.controller?.run?.state === 'RUNNING') await this.#indicator?.show(window)
         // 켜는 동안 멈췄으면 남기지 않는다
         if (this.#isStopped()) await this.#indicator?.hide()
       },
@@ -233,6 +327,8 @@ export class Session {
 
   /** 시작을 확인받을 때 보여 줄 절전 안내 */
   awakeNotice(config: Config): string {
+    if (this.environment === 'docker')
+      return '컨테이너에서는 PC의 절전을 막지 못합니다. PC가 잠들면 멈추므로 PC의 절전 설정을 확인하세요.'
     if (!this.#keepAwake) return '이 OS에서는 절전을 막지 못합니다. PC가 잠들거나 잠기면 조작이 멈춥니다.'
     if (config.run.keepAwake === 'on') return '실행하는 동안 PC가 잠들거나 화면이 꺼지지 않게 합니다.'
     return 'PC가 잠들거나 잠기면 조작이 멈춥니다.'
@@ -276,6 +372,11 @@ export class Session {
     return { ok: true, detail: '쓸 수 있음' }
   }
 
+  /** 시작하지 못했거나 세션이 끝났을 때 잡아 둔 것을 모두 놓는다 */
+  async release(): Promise<void> {
+    await Promise.all([this.releaseAwake(), this.#closeBrowser()])
+  }
+
   async releaseAwake(): Promise<void> {
     const hold = this.#hold
     this.#hold = undefined
@@ -295,7 +396,7 @@ export class Session {
     this.#store?.close()
     this.#store = undefined
     this.controller = undefined
-    await Promise.all([this.#indicator?.hide(), this.releaseAwake()])
+    await Promise.all([this.#indicator?.hide(), this.release()])
   }
 
   #isStopped(): boolean {
@@ -313,6 +414,8 @@ export class Session {
     const notice = run.state === 'PAUSED' ? pauseNotice(run.stateReason, process.platform) : undefined
     if (notice) this.#ctx?.ui.notify(`실행을 멈췄습니다. ${notice}\n이어서 하려면 /cu-resume ${run.runId}`, 'warning')
     if (isEnded(run.state)) {
+      void this.#closeBrowser()
+      if (this.tests?.phase(run.runId)) this.#ctx?.ui.notify(finishTest(this, run), 'info')
       clearInterval(this.#timer)
       this.#timer = undefined
       const busy = this.#ctx?.isIdle() === false
@@ -325,8 +428,11 @@ export class Session {
     }
     if (!this.#previousTools) {
       this.#previousTools = this.#pi.getActiveTools().filter((name) => !name.startsWith('cu_'))
-      this.#pi.setActiveTools([...TOOL_NAMES])
+      this.#phase = undefined
     }
+    const phase = this.tests?.phase(run.runId) ?? 'NONE'
+    if (phase !== this.#phase) this.#pi.setActiveTools([...TOOLS[phase]])
+    this.#phase = phase
     this.#timer ??= setInterval(() => void this.#beat(), this.#overrides.heartbeatMs ?? HEARTBEAT_MS).unref()
   }
 

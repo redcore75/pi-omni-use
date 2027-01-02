@@ -1,0 +1,9 @@
+.git
+.env*
+.omc
+.pi
+document
+node_modules
+trial-results
+*.log
+*.tgz

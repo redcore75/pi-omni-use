@@ -1,5 +1,5 @@
 import type { ErrorCode } from './errors.ts'
-import type { Delivery } from './ports.ts'
+import type { Delivery, WebError } from './ports.ts'
 
 export type RunState =
   | 'RUNNING'
@@ -198,6 +198,8 @@ export interface RunStore {
     now: number,
     more?: { delivery?: Delivery; errorCode?: string; observationId?: string; progress?: boolean },
   ): boolean
+  /** 조작 없이도 진전이 있었다. 이어 가기를 센 횟수를 되돌린다 */
+  noteProgress(runId: string, now: number): void
   unknownActions(runId: string): OpenAction[]
   /** 같은 조작이 화면 변화 없이 연속으로 몇 번 있었는지. 방해받아 먹지 않은 것은 10번 이어질 때까지 세지 않는다 */
   repeatCount(runId: string, fingerprint: string): number
@@ -206,6 +208,8 @@ export interface RunStore {
   /** 마지막 체크포인트 뒤에 전달된 조작을 오래된 순서로. 모델의 메모에는 아직 없다 */
   sentSinceCheckpoint(runId: string): SentAction[]
   addEvent(runId: string, type: string, level: 'debug' | 'info' | 'warn' | 'error', payload: object, now: number): void
+  /** 같은 오류는 횟수만 더한다 */
+  recordWebErrors(runId: string, caseId: string | undefined, errors: readonly WebError[]): void
   /** 이전 프로세스가 남긴 실행을 정리한다. 자동으로 이어 가지 않는다 */
   recover(now: number): string[]
   close(): void

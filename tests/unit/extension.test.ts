@@ -29,14 +29,14 @@ test('T01 검증하지 않은 Pi에서는 doctor만 쓸 수 있다', () => {
   assert.deepEqual([tools, commands, events], [[], ['cu-doctor'], ['session_start']])
 })
 
-test('도구는 5개이며 꺼진 채로, 다른 도구가 부르지 못하게, 순서대로 실행되게 등록된다', () => {
+test('도구는 꺼진 채로, 다른 도구가 부르지 못하게, 순서대로 실행되게 등록된다', () => {
   const { pi, tools } = record()
 
   extension(pi)
 
   assert.deepEqual(
     tools.map((tool) => tool.name),
-    [...TOOL_NAMES],
+    [...TOOL_NAMES, 'cu_docs', 'cu_plan', 'cu_verdict'],
   )
   for (const tool of tools) {
     assert.equal(tool.defaultActive, false)

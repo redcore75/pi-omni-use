@@ -25,6 +25,7 @@ export const NEXT = {
   STORAGE_UNAVAILABLE: 'Records cannot be saved. Stop.',
   BUDGET_EXCEEDED: 'The limit is reached. Stop.',
   DRIVER_FAILED: 'The driver could not run. Stop.',
+  BROWSER_DEBUG_REQUIRED: 'The test browser could not start, so web_debug is not possible. Tell the user.',
 } as const
 
 export type ErrorCode = keyof typeof NEXT

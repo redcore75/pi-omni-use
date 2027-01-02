@@ -16,9 +16,10 @@ const inLayer = (layer: string) => files.filter((f) => f.path.startsWith(`${laye
 const ALLOWED: Record<string, RegExp> = {
   core: /^(\.\/|\.\.\/(errors|ports|run|coordinates|observation)\.ts|(\.\.\/)+schemas\/)/,
   schemas: /^typebox/,
+  workflows: /^(\.\/|(\.\.\/)+(core|schemas)\/)/,
 }
 
-test('core와 schemas는 허용된 것만 import한다', () => {
+test('core, schemas, workflows는 허용된 것만 import한다', () => {
   for (const [layer, allowed] of Object.entries(ALLOWED)) {
     assert.ok(inLayer(layer).length > 0)
     for (const { path, code } of inLayer(layer)) {
@@ -44,6 +45,16 @@ test('드라이버 명령과 오류 이름은 adapters/drivers 밖에 없다', (
   for (const { path, code } of files.filter((f) => !f.path.startsWith('adapters/drivers/'))) {
     assert.doesNotMatch(code, /STALE_REF|--headed|mouse-click|delivered_/, path)
   }
+})
+
+test('Playwright와 CDP 이름은 adapters/browser 밖에 없다', () => {
+  for (const { path, code } of files.filter((f) => !f.path.startsWith('adapters/browser/'))) {
+    assert.doesNotMatch(code, /playwright|CDPSession|connectOverCDP|DevToolsActivePort|backendNodeId/i, path)
+  }
+})
+
+test('쉘을 거쳐 실행하는 곳이 없다', () => {
+  for (const { path, code } of files) assert.doesNotMatch(code, /shell: true|\bexecSync\b/, path)
 })
 
 test('T29 모델 이름으로 나누는 코드가 없고 console을 쓰지 않는다', () => {

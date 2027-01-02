@@ -32,6 +32,9 @@ export function assemble(pi: ExtensionAPI, overrides: Overrides, version = VERSI
     cu_wait: (args, { ctx, signal }) => session.call(ctx, (c) => c.wait(args, signal)),
     cu_note: (args, { ctx }) => session.call(ctx, (c) => c.note(args)),
     cu_finish: (args, { ctx }) => session.call(ctx, (c) => c.finish(args)),
+    cu_docs: (args, { ctx }) => session.call(ctx, (c) => c.docs(args)),
+    cu_plan: (args, { ctx }) => session.call(ctx, (c) => c.plan(args)),
+    cu_verdict: (args, { ctx }) => session.call(ctx, (c) => c.verdict(args)),
   })
   registerCommands(pi, session)
 

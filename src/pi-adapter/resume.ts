@@ -15,6 +15,8 @@ export async function resumeRun(
   const store = session.store()
   const run = store.getRun(runId)
   if (!run || isEnded(run.state)) throw new Error('이어서 할 수 있는 실행이 아닙니다.')
+  if (run.environment !== session.environment)
+    throw new Error(`${run.environment} 환경에서 시작한 실행은 ${session.environment} 환경에서 이어 갈 수 없습니다.`)
   session.assertFree(ctx)
   store.recover(Date.now())
   const held = store.getRun(runId)
@@ -30,12 +32,13 @@ export async function resumeRun(
   if (!(await ctx.ui.confirm(title, `목표: ${run.goal}`))) return
   // 답을 기다리는 동안 사용자가 이어 갔거나 끝냈을 수 있다
   if (store.getRun(runId)?.state !== 'PAUSED') throw new Error('실행 상태가 바뀌었습니다. /cu-status로 확인하세요.')
-  const { controller, config, configHash } = session.prepare(ctx)
+  const { controller, config, configHash } = session.prepare(ctx, store.tests.getTest(runId)?.docsDir)
   if (!(await session.holdAwake(ctx, config, runId))) return
   try {
     await controller.resume(runId, configHash, resolved)
   } catch (error) {
-    await session.releaseAwake()
+    // 다른 실행이 진행 중이 아니므로 켠 브라우저도 닫는다
+    await session.release()
     throw error
   }
   pi.sendUserMessage(resumeMessage(controller.summary()))

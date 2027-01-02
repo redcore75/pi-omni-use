@@ -5,6 +5,8 @@ import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { type TestContext, test } from 'node:test'
 import type { NewAction, NewRun } from '../../src/core/run.ts'
+import { finalVerdict } from '../../src/core/test-run.ts'
+import { init } from '../../src/store/migrations/001-init.ts'
 import { SqliteStore } from '../../src/store/sqlite.ts'
 
 const run = (runId = 'run-1', more: Partial<NewRun> = {}): NewRun => ({
@@ -156,4 +158,67 @@ test('체크포인트는 최신 것을 돌려주고 새 버전의 DB는 열지 �
   raw.exec('PRAGMA user_version = 99')
   raw.close()
   assert.throws(() => new SqliteStore(path), /새 버전/)
+})
+
+test('v0.1의 DB를 열면 표만 더하고 이전 실행을 그대로 읽는다', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'omni 이전 '))
+  t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 3 }))
+  const path = join(dir, 'state.db')
+  const old = new DatabaseSync(path)
+  old.exec(init)
+  old.exec(`PRAGMA user_version = 1;
+    INSERT INTO runs (run_id, goal_json, state, target_id, config_hash, environment, data_root, deadline_at, max_actions,
+      created_at, updated_at) VALUES ('old', '{"text":"이전 목표"}', 'PAUSED', 'app', 'h', 'local', 'x', 9, 9, 1, 1)`)
+  old.close()
+  const store = new SqliteStore(path)
+  t.after(() => store.close())
+  assert.deepEqual([store.getRun('old')?.goal, store.getRun('old')?.state], ['이전 목표', 'PAUSED'])
+  assert.deepEqual(store.tests.cases('old'), [])
+  assert.equal(store.tests.getTest('old'), undefined)
+})
+
+test('T20 같은 웹 오류는 횟수만 늘고, 실행을 지우면 함께 지워진다', (t) => {
+  const { store } = open(t)
+  store.createRun(run(), 0)
+  const error = {
+    kind: 'http' as const,
+    key: 'k',
+    message: 'HTTP 500',
+    url: 'http://a/',
+    count: 2,
+    firstAt: 1,
+    lastAt: 2,
+  }
+  store.recordWebErrors('run-1', undefined, [error])
+  store.recordWebErrors('run-1', undefined, [{ ...error, count: 1, firstAt: 5, lastAt: 6 }])
+  assert.deepEqual(store.webErrors('run-1'), [{ ...error, caseId: null, count: 3, lastAt: 6 }])
+  store.deleteRun('run-1')
+  assert.deepEqual(store.webErrors('run-1'), [])
+})
+
+test('T22 케이스의 시도와 판정을 저장하고, 중단한 케이스부터 다시 읽는다', (t) => {
+  const { store, connect } = open(t)
+  store.createRun(run(), 0)
+  const plan = { scope: '', outOfScope: '', risks: '', questions: '' }
+  store.tests.createTest({ runId: 'run-1', phase: 'PLAN', docsDir: null, plan, retryOf: null })
+  const more = { kind: 'web' as const, targetId: 'shop', priority: 1 as const, steps: 's', expected: 'e' }
+  for (const n of [1, 2]) store.tests.addCase('run-1', `c${n}`, { title: `케이스 ${n}`, ...more })
+  assert.equal(store.tests.setPhase('run-1', 'TEST', 'DONE'), false)
+  assert.equal(store.tests.setPhase('run-1', 'PLAN', 'TEST'), true)
+  store.tests.startCase('c1', 5)
+  const attempt = { verifiedBy: 'model' as const, actual: 'x', evidenceIds: ['obs-1'] }
+  store.tests.endAttempt('c1', { ...attempt, verdict: 'FAIL', endedAt: 6 }, null)
+  store.tests.startCase('c1', 7)
+  store.tests.endAttempt('c1', { ...attempt, verdict: 'PASS', endedAt: 8 }, finalVerdict(['FAIL', 'PASS']))
+  store.tests.startCase('c2', 9)
+  const again = connect().tests.cases('run-1')
+  assert.deepEqual(
+    again.map((c) => [c.seq, c.status, c.verdict, c.attempts.map((a) => a.verdict)]),
+    [
+      [1, 'DONE', 'REVIEW', ['FAIL', 'PASS']],
+      [2, 'DOING', null, []],
+    ],
+  )
+  store.tests.startCase('c1', 10)
+  assert.equal(store.tests.cases('run-1')[0]?.status, 'DONE')
 })

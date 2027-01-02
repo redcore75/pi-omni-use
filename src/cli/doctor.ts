@@ -27,6 +27,8 @@ export interface DoctorInput {
   apps: AppCheck[]
   /** 실행 중 절전을 막을 수 있는지 */
   awake: { ok: boolean; detail: string }
+  /** 상세 웹 테스트에 쓸 브라우저 */
+  browser?: string | undefined
   storage: { path: string; freeBytes: number; minFreeBytes: number } | Error
 }
 
@@ -121,6 +123,12 @@ export function diagnose(input: DoctorInput, platform: NodeJS.Platform = process
     }
   }
   checks.push({ name: '절전 방지', ...input.awake })
+  // 없어도 앱 조작은 할 수 있으므로 문제로 보지 않는다
+  checks.push({
+    name: '상세 웹 테스트',
+    ok: true,
+    detail: input.browser ?? 'Chrome이나 Edge가 없어 쓸 수 없음. 앱 조작에는 필요 없습니다.',
+  })
   for (const { id, state, scale } of input.apps) {
     const name = `앱 ${id}`
     if (state === 'ok') checks.push({ name, ok: true, detail: `창을 읽을 수 있음. 캡처 배율 ${scale}%` })

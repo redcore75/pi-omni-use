@@ -1,19 +1,39 @@
+import { resolve } from 'node:path'
 import { type ExtensionAPI, type ExtensionCommandContext, VERSION } from '@earendil-works/pi-coding-agent'
 import { DRIVER_VERSION } from '../adapters/drivers/agent-desktop.ts'
 import { currentOs } from '../adapters/os-version.ts'
 import { type AppCheck, checkApp, diagnose, formatChecks } from '../cli/doctor.ts'
-import { DEFAULTS, type TargetConfig } from '../schemas/config.ts'
+import { findBrowser } from '../adapters/browser/launcher.ts'
+import { DEFAULTS, type DesktopTargetConfig, desktopTargets, isWeb } from '../schemas/config.ts'
 import { freeBytes, makePrivate } from '../store/paths.ts'
 import { unsupportedPiReason } from './compat.ts'
 import { modelProblem, profileOf, remoteHost } from './model.ts'
 import { testModel } from './model-test.ts'
 import { backTitle, pauseNotice, usageLine } from './notices.ts'
-import { startMessage } from './prompts.ts'
+import type { Run } from '../core/run.ts'
+import type { TestStart } from '../core/test-run.ts'
+import { startMessage, testMessage } from './prompts.ts'
 import { report } from './report.ts'
 import { resumeRun } from './resume.ts'
 import type { Session } from './session.ts'
 
+const TEST_USAGE = '사용법: /cu-test [--docs 폴더] <테스트할 내용> 또는 /cu-test --retry <runId>'
+const DOCS_GOAL = '참조 문서에서 테스트할 기능을 찾아 테스트'
 const DONE_WHEN = '완료 조건(선택): 끝났을 때 창에 새로 보여야 할 글자'
+
+/** 값에 빈칸이 있으면 따옴표로 묶는다 */
+export function parseTest(args: string): { docs?: string; retry?: string; request: string } {
+  const out: { docs?: string; retry?: string; request: string } = { request: '' }
+  const rest = args.replace(
+    /(?:^|\s)--(docs|retry)(?:\s+|=)("[^"]+"|'[^']+'|[^\s"']+)/g,
+    (_all, name: string, value: string) => {
+      out[name as 'docs' | 'retry'] = value.replace(/^(["'])(.*)\1$/, '$2')
+      return ' '
+    },
+  )
+  if (/(^|\s)--\w/.test(rest)) throw new Error(TEST_USAGE)
+  return { ...out, request: rest.trim().replace(/^(["'])(.*)\1$/s, '$2') }
+}
 
 const asError = (error: unknown) => (error instanceof Error ? error : new Error(String(error)))
 
@@ -36,7 +56,7 @@ export function registerDoctor(pi: ExtensionAPI, session: Session): void {
       const screen = await attempt(() => driver.capabilities({ deadlineMs: 10_000 }))
       const apps: AppCheck[] = []
       if (!(screen instanceof Error) && screen.sessionReady)
-        for (const { id } of usable.targets) apps.push(await checkApp(driver, id, 5_000))
+        for (const { id } of desktopTargets(usable)) apps.push(await checkApp(driver, id, 5_000))
       const checks = diagnose({
         piProblem: unsupportedPiReason(VERSION),
         os: currentOs(),
@@ -50,6 +70,7 @@ export function registerDoctor(pi: ExtensionAPI, session: Session): void {
         session: screen,
         apps,
         awake: await session.checkAwake(),
+        browser: findBrowser(usable.browser.debugBrowsers)?.path,
         storage: await attempt(() => {
           const path = makePrivate(usable.storage.dataDir ?? session.appDir)
           return { path, freeBytes: freeBytes(path), minFreeBytes: usable.storage.minFreeBytes }
@@ -83,11 +104,20 @@ export function registerCommands(pi: ExtensionAPI, session: Session): void {
       },
     })
 
-  command('cu-target', '조작할 앱 등록', async (_args, ctx) => {
+  command('cu-target', '조작할 앱 등록. 웹 페이지는 /cu-target web', async (args, ctx) => {
+    if (args === 'web') {
+      const id = await ctx.ui.input('페이지를 부를 이름(영문 소문자, 숫자, -)', 'shop')
+      const url = id && (await ctx.ui.input('시작 주소', 'http://localhost:3000/'))?.trim()
+      if (!id || !url) return
+      const text = `${id}: ${url}\n전용 브라우저에서 이 주소의 화면을 읽고 조작할 수 있게 됩니다.`
+      if (!(await ctx.ui.confirm('이 페이지를 등록할까요?', text))) return
+      session.addTarget({ id, kind: 'web', url })
+      return ctx.ui.notify(`${id}을(를) 등록했습니다.`, 'info')
+    }
     const id = await ctx.ui.input('앱을 부를 이름(영문 소문자, 숫자, -)', 'text-editor')
     if (!id) return
     let launch: string | undefined
-    const [label, make]: [string, (value: string) => TargetConfig['app']] =
+    const [label, make]: [string, (value: string) => DesktopTargetConfig['app']] =
       process.platform === 'win32'
         ? ['실행 파일의 절대 경로', (path) => ({ windows: { path } })]
         : process.platform === 'darwin'
@@ -103,46 +133,97 @@ export function registerCommands(pi: ExtensionAPI, session: Session): void {
     ctx.ui.notify(`${id}을(를) 등록했습니다.`, 'info')
   })
 
-  command('cu-start', '목표를 정하고 앱 조작 시작', async (goal, ctx) => {
-    if (!goal) throw new Error('사용법: /cu-start <목표>')
+  /** 대상을 고르고 확인받은 뒤 실행을 시작한다. 그만두면 아무것도 시작하지 않는다 */
+  const begin = async (ctx: ExtensionCommandContext, goal: string, test?: TestStart): Promise<void> => {
     if (session.isActive()) throw new Error('이미 진행 중인 실행이 있습니다. /cu-stop으로 끝낸 뒤 시작하세요.')
     if (!ctx.hasUI) throw new Error('시작 전에 사용자 확인이 필요합니다. 대화 창이 있는 모드에서 실행하세요.')
     if (session.hasState()) session.cleanUp(ctx)
-    const { controller, config, dataRoot, configHash } = session.prepare(ctx)
+    const { controller, config, dataRoot, configHash } = session.prepare(ctx, test?.docsDir)
     const ids = config.targets.map((t) => t.id)
     if (ids.length === 0) throw new Error('/cu-target으로 조작할 앱을 먼저 등록하세요.')
     const targetId = ids.length === 1 ? ids[0] : await ctx.ui.select('어떤 앱을 조작할까요?', ids)
     if (!targetId) return
+    const page = config.targets.find((t) => t.id === targetId)
+    const url = isWeb(page) ? page.url : undefined
     const host = remoteHost(ctx.model)
+    const docs = session.docs?.files.length
+    const sent = docs === undefined ? '화면 내용' : '화면 내용과 참조 문서'
     const summary = [
       `목표: ${goal}`,
-      `앱: ${targetId} (이 PC의 화면)`,
+      url
+        ? `페이지: ${targetId} ${url} (전용 브라우저)`
+        : `앱: ${targetId} (${session.environment === 'docker' ? '컨테이너의 가상 화면' : '이 PC의 화면'})`,
+      ...(docs === undefined ? [] : [`참조 문서: ${session.docs?.root} (${docs}개)`]),
+      ...(test?.retryOf ? [`${test.retryOf}의 케이스를 실패한 것부터 다시 실행합니다.`] : []),
+      ...(test && !test.retryOf ? ['먼저 테스트 플랜을 쓰고 확인을 요청합니다.'] : []),
       `한도: ${config.run.maxMinutes}분, 조작 ${config.run.maxActions}회`,
-      host ? `화면 내용이 ${host}(으)로 전송됩니다.` : '화면 내용은 이 장비의 모델로만 전송됩니다.',
-      '시작하면 조작할 창을 맨 위로 올립니다.',
+      host ? `${sent}이 ${host}(으)로 전송됩니다.` : `${sent}은 이 장비의 모델로만 전송됩니다.`,
+      url ? '시작하면 전용 브라우저를 켜고 페이지를 엽니다.' : '시작하면 조작할 창을 맨 위로 올립니다.',
+      ...(session.environment === 'docker' ? ['환경: Docker. 컨테이너 안의 Linux 앱과 웹만 조작합니다.'] : []),
       session.awakeNotice(config),
     ].join('\n')
-    if (!(await ctx.ui.confirm('Computer Use를 시작할까요?', summary))) return
-    const doneWhen = (await ctx.ui.input(DONE_WHEN, '비우면 끝날 때 확인을 요청합니다'))?.trim().slice(0, 200)
-    const physicalInput = await ctx.ui.confirm(
-      '실제 마우스와 키보드 사용도 허용할까요?',
-      '허용하면 실행 중에 창이 앞으로 나오고 마우스가 움직일 수 있습니다. 거부하면 드래그와 더블클릭을 쓸 수 없습니다.',
-    )
+    if (!(await ctx.ui.confirm(test ? '테스트를 시작할까요?' : 'Computer Use를 시작할까요?', summary))) return
+    const doneWhen = test
+      ? undefined
+      : (await ctx.ui.input(DONE_WHEN, '비우면 끝날 때 확인을 요청합니다'))?.trim().slice(0, 200)
+    // 페이지는 실제 마우스 없이 모두 조작할 수 있다. 테스트는 앱과 페이지를 오갈 수 있어 앱이 있으면 묻는다
+    const physicalInput =
+      (!url || (test !== undefined && desktopTargets(config).length > 0)) &&
+      (await ctx.ui.confirm(
+        '실제 마우스와 키보드 사용도 허용할까요?',
+        '허용하면 실행 중에 창이 앞으로 나오고 마우스가 움직일 수 있습니다. 거부하면 드래그와 더블클릭을 쓸 수 없습니다.',
+      ))
     if (!(await session.holdAwake(ctx, config))) return
-    let used: string | undefined
+    const { environment } = session
+    let run: Run
     try {
-      const input = { goal, targetId, physicalInput, configHash, dataRoot, environment: 'local' as const }
-      used = (await controller.start({ ...input, ...(doneWhen ? { doneWhen } : {}) })).doneWhen
+      const input = { goal, targetId, physicalInput, configHash, dataRoot, environment }
+      run = await controller.start({ ...input, ...(doneWhen ? { doneWhen } : {}), ...(test ? { test } : {}) })
     } catch (error) {
-      await session.releaseAwake()
+      await session.release()
       throw error
     }
-    if (doneWhen && !used)
+    if (doneWhen && !run.doneWhen)
       ctx.ui.notify(
         `"${doneWhen}"은(는) 이미 창에 보여 완료 조건으로 쓰지 않습니다. 끝날 때 확인을 요청합니다.`,
         'warning',
       )
-    pi.sendUserMessage(startMessage(goal, targetId, used))
+    if (
+      url &&
+      !(await ctx.ui.confirm(
+        '페이지를 열었습니다. 진행할까요?',
+        '로그인이 필요하면 지금 전용 브라우저에서 직접 로그인한 뒤 진행하세요. 로그인 상태는 전용 브라우저에 남습니다.',
+      ))
+    )
+      return controller.stop()
+    if (test) {
+      const model = ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : ''
+      const browser = findBrowser(config.browser.debugBrowsers)?.name ?? '없음'
+      const info = { 환경: `${currentOs().name} (${environment})`, 모델: model, 브라우저: browser }
+      session.store().addEvent(run.runId, 'environment', 'info', info, Date.now())
+      return pi.sendUserMessage(testMessage(controller.summary()))
+    }
+    const pages = config.browser.detailedTest === 'auto' ? config.targets.filter(isWeb).map((t) => t.id) : []
+    pi.sendUserMessage(startMessage(goal, targetId, run.doneWhen, url ? [] : pages))
+  }
+
+  command('cu-start', '목표를 정하고 앱 조작 시작', async (goal, ctx) => {
+    if (!goal) throw new Error('사용법: /cu-start <목표>')
+    await begin(ctx, goal)
+  })
+
+  command('cu-test', '플랜, 테스트, 보고서 순서로 테스트', async (args, ctx) => {
+    const { docs, retry, request } = parseTest(args)
+    if (retry) {
+      const old = session.hasState() ? session.store().getRun(retry) : undefined
+      const test = old && session.store().tests.getTest(retry)
+      if (!test) throw new Error(`테스트 실행을 찾을 수 없습니다: ${retry}`)
+      return begin(ctx, request || old.goal, { retryOf: retry })
+    }
+    const folder = docs ?? session.loadConfig(ctx).test.docsDir
+    if (!folder && !request) throw new Error(TEST_USAGE)
+    const docsDir = folder ? resolve(ctx.cwd, folder) : undefined
+    await begin(ctx, request || DOCS_GOAL, docsDir ? { docsDir } : {})
   })
 
   command('cu-status', '현재 실행 상태', async (_args, ctx) => {

@@ -12,7 +12,7 @@ import { osExtras, osIndicator } from '../../../src/adapters/platform.ts'
 import { pngSize } from '../../../src/adapters/png.ts'
 import { Controller } from '../../../src/core/controller.ts'
 import type { ActionRequest } from '../../../src/core/ports.ts'
-import { loadConfig } from '../../../src/schemas/config.ts'
+import { desktopTargets, loadConfig } from '../../../src/schemas/config.ts'
 import { EvidenceFiles } from '../../../src/store/evidence.ts'
 import { SqliteStore } from '../../../src/store/sqlite.ts'
 import { BUNDLE_ID, LAYOUT, POWERSHELL, TrialWindow, WM_CLASS } from './window.ts'
@@ -36,7 +36,7 @@ const config = loadConfig({ targets: [{ id: 'app', kind: 'desktop', app }] })
 const real = new AgentDesktopDriver({
   command: bundledDriver(),
   home: join(dir, 'driver'),
-  targets: config.targets,
+  targets: desktopTargets(config),
   platform: process.platform,
   env: process.env,
   capturePath: () => join(dir, `${randomUUID()}.png`),

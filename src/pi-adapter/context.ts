@@ -1,5 +1,6 @@
 import type { ExtensionAPI } from '@earendil-works/pi-coding-agent'
 import type { Prune, ResultEntry, selectPrunes } from '../core/context/context-pruner.ts'
+import { TASK_KEY } from '../core/controller.ts'
 import { pressure } from '../core/context/token-budget.ts'
 
 export interface ContextHooks {
@@ -30,7 +31,8 @@ export function wireContext(pi: ExtensionAPI, run: ContextHooks): void {
       messages.flatMap((message) => {
         if (message.role !== 'toolResult' || !message.toolName.startsWith('cu_')) return []
         const text = message.content.map((part) => (part.type === 'text' ? part.text : '')).join('')
-        return [{ entryId: sourceEntry.id, text, hasImage: message.content.some((part) => part.type === 'image') }]
+        const hasImage = message.content.some((part) => part.type === 'image')
+        return [{ entryId: sourceEntry.id, text, hasImage, hasTask: text.includes(TASK_KEY) }]
       }),
     )
     const level = pressure(ctx.getContextUsage()?.percent)

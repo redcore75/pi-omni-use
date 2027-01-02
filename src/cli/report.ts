@@ -1,6 +1,6 @@
 import type { Run, RunHistory } from '../core/run.ts'
 
-const STATES: Record<Run['state'], string> = {
+export const STATES: Record<Run['state'], string> = {
   RUNNING: '진행 중',
   VERIFYING: '완료 확인 중',
   COMPACTING: '진행 중',
@@ -28,9 +28,9 @@ const MAX_TEXT = 200
  * 화면과 모델에서 온 글자를 보고서에 넣는 유일한 길이다.
  * 그대로 넣으면 표가 깨지거나 화면 속 문구가 링크와 외부 이미지로 바뀔 수 있다.
  */
-export function plain(text: string): string {
+export function plain(text: string, max = MAX_TEXT): string {
   const line = text.replace(/[\s\p{Cc}]+/gu, ' ').trim()
-  const short = line.length > MAX_TEXT ? `${line.slice(0, MAX_TEXT)}…` : line
+  const short = line.length > max ? `${line.slice(0, max)}…` : line
   return short.replace(/[\\`*_{}[\]<>()#+!|~&:]/g, (c) => `&#${c.codePointAt(0)};`)
 }
 

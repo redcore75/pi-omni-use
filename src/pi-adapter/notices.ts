@@ -28,6 +28,11 @@ export function pauseNotice(reason: string | null, platform: NodeJS.Platform): s
   if (reason === 'model_error') return '모델 서버가 답하지 않습니다. 서버가 켜져 있는지 확인하세요.'
   if (reason === 'model_timeout')
     return '모델의 답이 너무 오래 끝나지 않아 요청을 중단했습니다. 느린 모델이면 설정의 run.modelTimeoutSeconds를 늘리세요.'
+  if (reason === 'BROWSER_DEBUG_REQUIRED')
+    return '전용 브라우저를 쓸 수 없습니다. 상세 웹 테스트 결과로 보고하지 않습니다.'
+  if (reason === 'browser_window')
+    return '브라우저가 띄운 창을 처리하지 못했습니다. 전용 브라우저에서 그 창을 직접 닫거나 선택하세요.'
+  if (reason === 'plan') return '테스트 플랜을 확인받지 못했습니다. 이어서 하면 플랜을 고쳐 다시 묻습니다.'
   if (reason === 'locked') return '화면이 잠겼습니다.'
   if (reason === 'slept') return 'PC가 절전에서 돌아왔습니다.'
   return undefined

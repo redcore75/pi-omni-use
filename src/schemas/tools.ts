@@ -9,11 +9,13 @@ const BOX = '[x1, y1, x2, y2] in the latest image. Integers: (0, 0) is its top l
 export const ObserveParams = Type.Object({
   targetId: Type.String({ description: 'The target app ID.' }),
   mode: Type.Optional(
-    Type.Enum(['auto', 'structure', 'visual'], {
+    Type.Enum(['auto', 'structure', 'visual', 'web_debug', 'system'], {
       description:
-        'auto (default): elements, or an image if there are none. structure: elements only. visual: image too.',
+        'auto (default): elements, or an image if there are none. structure: elements only. visual: image too. ' +
+        'web_debug, system: only if the task tells you to.',
     }),
   ),
+  reason: Type.Optional(Type.String({ maxLength: 200, description: 'Only for web_debug: why it is needed.' })),
   query: Type.Optional(
     Type.String({
       maxLength: 200,
@@ -34,6 +36,7 @@ export const ActParams = Type.Object({
     'drag',
     'focus_window',
     'open_app',
+    'run_task',
   ]),
   observationId: Type.Optional(Type.String({ description: 'ID of the latest observation.' })),
   elementId: Type.Optional(Type.String({ description: 'Target element ID, such as e3.' })),
@@ -56,6 +59,7 @@ export const ActParams = Type.Object({
   ),
   windowId: Type.Optional(Type.String({ description: 'For focus_window.' })),
   appId: Type.Optional(Type.String({ description: 'For open_app: the target app ID.' })),
+  taskId: Type.Optional(Type.String({ description: 'For run_task.' })),
 })
 
 export const WaitParams = Type.Object({
@@ -78,6 +82,57 @@ export const FinishParams = Type.Object({
   evidenceIds: Type.Array(Type.String(), { maxItems: 10, description: 'IDs of the observations that show it.' }),
 })
 
+export const DocsParams = Type.Object({
+  action: Type.Enum(['list', 'read', 'search'], {
+    description: 'list: files and their sections. read: one part of a file. search: lines that contain query.',
+  }),
+  path: Type.Optional(Type.String({ maxLength: 500, description: 'For read: a path from list.' })),
+  section: Type.Optional(Type.String({ maxLength: 200, description: 'For read: a section ID from list.' })),
+  part: Type.Optional(Type.Integer({ minimum: 1, description: 'For list and read: which part. Default 1.' })),
+  query: Type.Optional(Type.String({ maxLength: 100, description: 'For search: the exact text to find.' })),
+})
+
+const Text = (maxLength: number, description?: string) =>
+  Type.Optional(Type.String({ maxLength, ...(description ? { description } : {}) }))
+
+export const PlanParams = Type.Object({
+  action: Type.Enum(['set_info', 'add_case', 'remove_case', 'finish']),
+  scope: Text(1000, 'For set_info, like the next three: what is tested and why.'),
+  outOfScope: Text(500),
+  risks: Text(1000, 'What is likely to break or would hurt most.'),
+  questions: Text(1000, 'Documents that disagree, unclear rules, guesses.'),
+  title: Text(120, 'For add_case, like all below except caseNumber.'),
+  kind: Type.Optional(Type.Enum(['web', 'desktop', 'system'])),
+  targetId: Text(40, 'Which app or page. Needed only if there are several of this kind.'),
+  priority: Type.Optional(Type.Integer({ minimum: 1, maximum: 3, description: '1 is the riskiest and runs first.' })),
+  steps: Text(1000, 'Preconditions, then numbered steps with exact input values.'),
+  expected: Text(500, 'What must be true at the end.'),
+  checkText: Text(200, 'Exact text the window shows only if the case passes. Code checks it. Leave out if unsure.'),
+  source: Text(300, 'Where the documents say so: path#section from cu_docs.'),
+  dependsOn: Type.Optional(Type.Integer({ minimum: 1, description: 'Number of a case that must pass first.' })),
+  caseNumber: Type.Optional(Type.Integer({ minimum: 1, description: 'For remove_case.' })),
+})
+
+export const VerdictParams = Type.Object({
+  verdict: Type.Enum(['PASS', 'FAIL', 'BLOCKED', 'REVIEW'], {
+    description:
+      'PASS: you saw the expected result. FAIL: you saw something else. BLOCKED: it could not be run. ' +
+      'REVIEW: a person must decide.',
+  }),
+  actual: Type.String({ maxLength: 500, description: 'What the screen really showed.' }),
+  evidenceIds: Type.Array(Type.String(), { maxItems: 10, description: 'IDs of the observations that show it.' }),
+  severity: Type.Optional(Type.Enum(['HIGH', 'MEDIUM', 'LOW'], { description: 'Only for FAIL.' })),
+  repeat: Type.Optional(
+    Type.Boolean({ description: 'Only for FAIL: true runs the same case again to see if it always fails.' }),
+  ),
+  otherProblem: Type.Optional(
+    Type.String({ maxLength: 500, description: 'A problem you noticed that this case does not cover.' }),
+  ),
+})
+
+export type DocsArgs = Static<typeof DocsParams>
+export type PlanArgs = Static<typeof PlanParams>
+export type VerdictArgs = Static<typeof VerdictParams>
 export type ObserveArgs = Static<typeof ObserveParams>
 export type ActArgs = Static<typeof ActParams>
 export type WaitArgs = Static<typeof WaitParams>

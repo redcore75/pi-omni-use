@@ -16,9 +16,12 @@ import {
   TRANSITIONS,
   isEnded,
 } from '../core/run.ts'
+import type { WebError } from '../core/ports.ts'
 import { init } from './migrations/001-init.ts'
+import { tests } from './migrations/002-tests.ts'
+import { SqliteTestStore } from './tests.ts'
 
-const MIGRATIONS = [init]
+const MIGRATIONS = [init, tests]
 type Row = Record<string, SQLOutputValue>
 
 const text = (value: SQLOutputValue | undefined) => String(value ?? '')
@@ -29,9 +32,11 @@ const MAX_INTERRUPTED = 10
 
 export class SqliteStore implements RunStore {
   readonly #db: DatabaseSync
+  readonly tests: SqliteTestStore
 
   constructor(path: string) {
     this.#db = new DatabaseSync(path)
+    this.tests = new SqliteTestStore(this.#db, (work) => this.#tx(work))
     try {
       this.#db.exec(`PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;
         PRAGMA busy_timeout = 2000; PRAGMA synchronous = FULL;`)
@@ -429,6 +434,10 @@ export class SqliteStore implements RunStore {
     })
   }
 
+  noteProgress(runId: string, now: number): void {
+    this.#run('UPDATE runs SET resume_streak = 0, no_progress_streak = 0, updated_at = ? WHERE run_id = ?', now, runId)
+  }
+
   unknownActions(runId: string): OpenAction[] {
     const rows = this.#db
       .prepare(`SELECT * FROM actions WHERE run_id = ? AND status = 'UNKNOWN' ORDER BY created_at`)
@@ -501,6 +510,53 @@ export class SqliteStore implements RunStore {
       JSON.stringify(payload),
       now,
     )
+  }
+
+  recordWebErrors(runId: string, caseId: string | undefined, errors: readonly WebError[]): void {
+    this.#tx(() => {
+      for (const e of errors)
+        this.#run(
+          `INSERT INTO web_errors (run_id, case_id, kind, error_key, message, url, count, first_at, last_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+           ON CONFLICT (run_id, COALESCE(case_id, ''), error_key)
+           DO UPDATE SET count = count + excluded.count, last_at = excluded.last_at`,
+          runId,
+          caseId ?? null,
+          e.kind,
+          e.key,
+          e.message,
+          e.url ?? null,
+          e.count,
+          e.firstAt,
+          e.lastAt,
+        )
+    })
+  }
+
+  webErrors(runId: string): (WebError & { caseId: string | null })[] {
+    const rows = this.#db.prepare('SELECT * FROM web_errors WHERE run_id = ? ORDER BY first_at, rowid').all(runId)
+    return rows.map((row) => ({
+      caseId: row.case_id === null ? null : text(row.case_id),
+      kind: text(row.kind) as WebError['kind'],
+      key: text(row.error_key),
+      message: text(row.message),
+      ...(row.url === null ? {} : { url: text(row.url) }),
+      count: num(row.count),
+      firstAt: num(row.first_at),
+      lastAt: num(row.last_at),
+    }))
+  }
+
+  /** 오류를 수집하지 못한 구간 */
+  webGaps(runId: string): { from: number; to: number }[] {
+    return this.events(runId, 'web_gap')
+  }
+
+  events<T>(runId: string, type: string): T[] {
+    return this.#db
+      .prepare('SELECT payload_redacted FROM events WHERE run_id = ? AND type = ? ORDER BY seq')
+      .all(runId, type)
+      .map((row) => JSON.parse(text(row.payload_redacted)) as T)
   }
 
   recover(now: number): string[] {

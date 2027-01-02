@@ -43,6 +43,9 @@ function stubHandlers(log: string[] = [], delayMs = 0): ToolHandlers {
     cu_wait: run('cu_wait'),
     cu_note: run('cu_note'),
     cu_finish: run('cu_finish'),
+    cu_docs: run('cu_docs'),
+    cu_plan: run('cu_plan'),
+    cu_verdict: run('cu_verdict'),
   }
 }
 

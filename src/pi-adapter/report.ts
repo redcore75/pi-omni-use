@@ -1,11 +1,9 @@
-import { createHash } from 'node:crypto'
-import { statSync, writeFileSync } from 'node:fs'
 import { basename, join } from 'node:path'
 import type { ExtensionCommandContext } from '@earendil-works/pi-coding-agent'
 import { buildReport, localTime } from '../cli/report.ts'
-import { runSubfolder } from '../store/evidence.ts'
 import { exportFolder, exportReport } from '../store/export.ts'
 import type { Session } from './session.ts'
+import { saveReport, testReport } from './test-files.ts'
 
 const DONE = '고르기 끝'
 
@@ -18,21 +16,9 @@ export async function report(session: Session, ctx: ExtensionCommandContext, run
   const steps = store.latestCheckpoint(run.runId)?.doneSteps ?? []
   const config = session.loadConfig(ctx)
 
-  const original = join(runSubfolder(run, 'report'), 'report.md')
-  const body = buildReport(run, history, steps)
-  writeFileSync(original, body, { mode: 0o600 })
-  store.addArtifact(
-    {
-      artifactId: `rep-${run.runId}`,
-      runId: run.runId,
-      kind: 'report',
-      relativePath: `runs/${run.runId}/report/report.md`,
-      sha256: createHash('sha256').update(body).digest('hex'),
-      bytes: statSync(original).size,
-      protected: true,
-    },
-    Date.now() + config.storage.retentionDays * 86_400_000,
-  )
+  const write = (names: readonly string[] = []) =>
+    testReport(session, run, names) ?? buildReport(run, history, steps, names)
+  const original = saveReport(session, run, 'report', write())
   const saved = `보고서를 만들었습니다: ${original}`
   if (!ctx.hasUI) return ctx.ui.notify(saved, 'info')
   if (!ctx.isProjectTrusted()) {
@@ -66,7 +52,7 @@ export async function report(session: Session, ctx: ExtensionCommandContext, run
     picked.map((e) => e.observationId),
   )
   try {
-    const path = exportReport(folder, run.runId, buildReport(run, history, steps, names), files)
+    const path = exportReport(folder, run.runId, write(names), files)
     ctx.ui.notify(`내보냈습니다: ${path}`, 'info')
   } catch (error) {
     const reason = error instanceof Error ? error.message : String(error)

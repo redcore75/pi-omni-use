@@ -4,9 +4,11 @@ import { Value } from 'typebox/value'
 const closed = { additionalProperties: false }
 const Positive = (maximum = Number.MAX_SAFE_INTEGER) => Type.Integer({ minimum: 1, maximum })
 
-const Target = Type.Object(
+const Id = Type.String({ pattern: '^[a-z0-9][a-z0-9-]{0,39}$' })
+
+const DesktopTarget = Type.Object(
   {
-    id: Type.String({ pattern: '^[a-z0-9][a-z0-9-]{0,39}$' }),
+    id: Id,
     kind: Type.Literal('desktop'),
     app: Type.Object(
       {
@@ -29,9 +31,25 @@ const Target = Type.Object(
   closed,
 )
 
+/** 상세 웹 테스트의 시작 주소. 모델은 주소를 정할 수 없다 */
+const WebTarget = Type.Object({ id: Id, kind: Type.Literal('web'), url: Type.String({ minLength: 1 }) }, closed)
+
+const Target = Type.Union([DesktopTarget, WebTarget])
+
+/** 사용자가 등록한 점검이나 작업. 쉘을 거치지 않고 적힌 인수 그대로 실행한다 */
+const command = {
+  id: Id,
+  description: Type.String({ minLength: 1, maxLength: 200 }),
+  /** 실행 파일의 절대 경로 */
+  command: Type.String({ minLength: 1 }),
+  args: Type.Optional(Type.Array(Type.String())),
+  timeoutSeconds: Type.Optional(Positive(600)),
+}
+const SystemCheck = Type.Object(command, closed)
+const SystemTask = Type.Object({ ...command, role: Type.Optional(Type.Enum(['task', 'backup', 'restore'])) }, closed)
+
 const Profile = Type.Object({ boxOrder: Type.Optional(Type.Enum(['xyxy', 'yxyx'])) })
 
-/** v0.1에서 읽는 설정. browser, test, parser는 v0.2에서 추가한다 */
 const ConfigSchema = Type.Object(
   {
     version: Type.Literal(1),
@@ -43,6 +61,27 @@ const ConfigSchema = Type.Object(
         maxTextBytes: Positive(4096),
         maxImages: Positive(2),
         maxImageLongEdge: Positive(1024),
+      },
+      closed,
+    ),
+    browser: Type.Object(
+      {
+        /** manual이면 모델이 상세 웹 테스트로 바꿀 수 없다 */
+        detailedTest: Type.Enum(['auto', 'manual']),
+        debugBrowsers: Type.Array(Type.Enum(['chrome', 'edge']), { minItems: 1, uniqueItems: true }),
+        desktopAssist: Type.Boolean(),
+        allowedOrigins: Type.Array(Type.String()),
+      },
+      closed,
+    ),
+    test: Type.Object(
+      {
+        docsDir: Type.Union([Type.String(), Type.Null()]),
+        systemChecks: Type.Array(SystemCheck),
+        systemTasks: Type.Array(SystemTask),
+        planApproval: Type.Enum(['ask', 'auto']),
+        maxDocFiles: Positive(1000),
+        maxDocFileMB: Positive(50),
       },
       closed,
     ),
@@ -84,12 +123,26 @@ const ConfigSchema = Type.Object(
 
 export type Config = Static<typeof ConfigSchema>
 export type TargetConfig = Static<typeof Target>
+export type DesktopTargetConfig = Static<typeof DesktopTarget>
+export type WebTargetConfig = Static<typeof WebTarget>
+export type SystemCommand = Static<typeof SystemTask>
+
+export const isWeb = (target: TargetConfig | undefined): target is WebTargetConfig => target?.kind === 'web'
 
 export const DEFAULTS: Config = {
   version: 1,
   model: { profiles: {} },
   targets: [],
   context: { maxElements: 50, maxTextBytes: 4096, maxImages: 1, maxImageLongEdge: 1024 },
+  browser: { detailedTest: 'auto', debugBrowsers: ['chrome', 'edge'], desktopAssist: true, allowedOrigins: [] },
+  test: {
+    docsDir: null,
+    systemChecks: [],
+    systemTasks: [],
+    planApproval: 'ask',
+    maxDocFiles: 200,
+    maxDocFileMB: 5,
+  },
   run: {
     maxMinutes: 60,
     maxActions: 200,
@@ -128,6 +181,12 @@ export function loadConfig(user: unknown, project?: unknown): Config {
   if (isObject(project.run) && project.run.keepAwake === 'on') {
     throw new Error('프로젝트 설정: run.keepAwake를 on으로 바꿀 수 없습니다')
   }
+  if (isObject(project.test)) {
+    for (const key of ['docsDir', 'systemChecks', 'systemTasks'])
+      if (key in project.test) throw new Error(`프로젝트 설정: test.${key}는 사용자 설정에서만 바꿀 수 있습니다`)
+  }
+  const browsers = base.browser.debugBrowsers.filter((name) => narrow.browser.debugBrowsers.includes(name))
+  if (browsers.length === 0) throw new Error('프로젝트 설정: browser.debugBrowsers에 쓸 수 있는 브라우저가 없습니다')
   const allowed = new Map(base.targets.map((target) => [target.id, target]))
   return {
     version: 1,
@@ -135,6 +194,16 @@ export function loadConfig(user: unknown, project?: unknown): Config {
     // 같은 ID라도 앱 정보는 사용자 설정의 것을 쓴다
     targets: narrow.targets.flatMap((target) => allowed.get(target.id) ?? []),
     context: smaller(base.context, narrow.context),
+    browser: {
+      detailedTest: [base, narrow].some((c) => c.browser.detailedTest === 'manual') ? 'manual' : 'auto',
+      debugBrowsers: browsers,
+      desktopAssist: base.browser.desktopAssist && narrow.browser.desktopAssist,
+      allowedOrigins: base.browser.allowedOrigins.filter((origin) => narrow.browser.allowedOrigins.includes(origin)),
+    },
+    test: {
+      ...smaller(base.test, narrow.test),
+      planApproval: [base, narrow].some((c) => c.test.planApproval === 'ask') ? 'ask' : 'auto',
+    },
     run: {
       ...smaller(base.run, narrow.run),
       keepAwake: narrow.run.keepAwake,
@@ -165,9 +234,26 @@ function complete(input: unknown, base: Config, name: string): Config {
     const first = Value.Errors(ConfigSchema, merged)[0]
     throw new Error(`${name}: ${first?.instancePath || '/'} ${first?.message ?? '형식이 다릅니다'}`)
   }
-  const ids = merged.targets.map((target) => target.id)
-  if (new Set(ids).size !== ids.length) throw new Error(`${name}: targets의 id가 겹칩니다`)
+  const { targets, browser, test } = merged
+  for (const [key, list] of Object.entries({ targets, systemChecks: test.systemChecks, systemTasks: test.systemTasks }))
+    if (new Set(list.map((item) => item.id)).size !== list.length) throw new Error(`${name}: ${key}의 id가 겹칩니다`)
+  for (const target of targets)
+    if (isWeb(target) && !webOrigin(target.url))
+      throw new Error(`${name}: ${target.id}의 url은 사용자 이름과 암호가 없는 http나 https 주소여야 합니다`)
+  for (const origin of browser.allowedOrigins)
+    if (webOrigin(origin) !== origin) throw new Error(`${name}: allowedOrigins는 https://example.com 형식으로 적습니다`)
+  for (const { id, command } of [...test.systemChecks, ...test.systemTasks])
+    if (!/^(\/|[A-Za-z]:[\\/])/.test(command)) throw new Error(`${name}: ${id}의 command는 절대 경로여야 합니다`)
   return merged
+}
+
+export const desktopTargets = (config: Config): DesktopTargetConfig[] => config.targets.filter((t) => !isWeb(t))
+
+/** 상세 웹 테스트에 쓸 수 있는 주소의 origin. 쓸 수 없으면 없다 */
+export function webOrigin(address: string): string | undefined {
+  if (!URL.canParse(address)) return undefined
+  const { protocol, username, password, origin } = new URL(address)
+  return /^https?:$/.test(protocol) && !username && !password ? origin : undefined
 }
 
 function smaller<T extends object>(a: T, b: T): T {

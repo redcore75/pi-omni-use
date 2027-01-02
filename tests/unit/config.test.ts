@@ -47,3 +47,42 @@ test('T30 프로젝트 설정으로 저장 위치, 모델 프로필, 절전 방�
   }
   assert.equal(loadConfig({ run: { keepAwake: 'on' } }, { run: { keepAwake: 'off' } }).run.keepAwake, 'off')
 })
+
+const web = (id: string, url = 'http://localhost:3000/') => ({ id, kind: 'web', url })
+
+test('T18 프로젝트 설정으로 웹 대상, 허용 origin, 시스템 작업을 늘릴 수 없다', () => {
+  const user = {
+    targets: [web('shop')],
+    browser: { allowedOrigins: ['https://a.test', 'https://b.test'], detailedTest: 'manual', desktopAssist: false },
+    test: { systemTasks: [{ id: 't', description: 'd', command: '/bin/true' }] },
+  }
+  const merged = loadConfig(user, {
+    targets: [web('shop', 'https://evil.test/'), web('new')],
+    browser: { allowedOrigins: ['https://b.test', 'https://evil.test'], detailedTest: 'auto', desktopAssist: true },
+    test: { planApproval: 'auto', maxDocFiles: 900 },
+  })
+  assert.deepEqual(merged.targets, [web('shop')])
+  assert.deepEqual(merged.browser, {
+    allowedOrigins: ['https://b.test'],
+    detailedTest: 'manual',
+    desktopAssist: false,
+    debugBrowsers: ['chrome', 'edge'],
+  })
+  assert.deepEqual([merged.test.planApproval, merged.test.maxDocFiles], ['ask', 200])
+  assert.equal(merged.test.systemTasks.length, 1)
+  for (const key of ['docsDir', 'systemChecks', 'systemTasks'])
+    assert.throws(() => loadConfig(user, { test: { [key]: key === 'docsDir' ? '/x' : [] } }), /사용자 설정에서만/)
+})
+
+test('웹 주소, origin, 시스템 작업의 경로가 형식과 다르면 거부한다', () => {
+  for (const bad of [
+    { targets: [web('a', 'file:///etc/passwd')] },
+    { targets: [web('a', 'https://user:pw@a.test/')] },
+    { targets: [web('a', 'javascript:alert(1)')] },
+    { browser: { allowedOrigins: ['https://a.test/path'] } },
+    { browser: { debugBrowsers: [] } },
+    { browser: { forceDebugMode: false } },
+    { test: { systemChecks: [{ id: 'a', description: 'd', command: 'ls' }] } },
+  ])
+    assert.throws(() => loadConfig(bad), /사용자 설정/)
+})

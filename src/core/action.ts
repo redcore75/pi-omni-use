@@ -3,7 +3,17 @@ import { assertClickable, boxCenterToWindowPoint, type Box, screenPoint } from '
 import { CuError, type ErrorCode, isErrorCode } from './errors.ts'
 import { type Observation, refind } from './observation.ts'
 import { decide } from './policy.ts'
-import type { ActionRequest, Clock, DesktopDriver, Place, Point, Tree, TreeNode, WindowInfo } from './ports.ts'
+import type {
+  ActionRequest,
+  Clock,
+  CommandResult,
+  DesktopDriver,
+  Place,
+  Point,
+  Tree,
+  TreeNode,
+  WindowInfo,
+} from './ports.ts'
 import type { ActionStatus, Run, RunStore, SentAction } from './run.ts'
 
 const ACTION_MS = 10_000
@@ -21,6 +31,8 @@ export interface ActionContext {
   run: Run
   epoch: number
   observation: Observation | undefined
+  /** 마지막 관측에서 보지 않은 창. focus_window로만 고를 수 있다 */
+  otherWindows: readonly WindowInfo[]
   sensitiveTarget: boolean
   allowClipboard: boolean
   /** 확인되지 않은 입력이 남아 있으면 제출 키를 막는다 */
@@ -33,6 +45,8 @@ export interface ActionContext {
   clock: Clock
   hash(text: string): string
   newId(prefix: string): string
+  /** 등록한 작업. 등록하지 않은 ID이거나 지금 실행할 수 없으면 없다 */
+  task?(id: string): { text: string; run(): Promise<CommandResult> } | undefined
   /** 사용자에게 묻는다. 물을 수 없으면 undefined */
   approve(request: { window: string; action: string; effect: string; timeoutMs: number }): Promise<boolean | undefined>
   /** 새 화면을 읽어 최신 관측으로 만든다 */
@@ -53,6 +67,8 @@ export interface ActionOutcome {
   interrupted?: boolean
   /** 보낸 뒤 사용자가 마우스를 움직였다 */
   takenOver?: boolean
+  /** 등록한 작업의 결과 */
+  result?: CommandResult
 }
 
 /**
@@ -62,11 +78,14 @@ export interface ActionOutcome {
 export async function performAction(args: ActArgs, ctx: ActionContext): Promise<ActionOutcome> {
   const { store, clock, run } = ctx
   checkArgs(args)
+  if (args.action === 'run_task') return performTask(args, ctx)
   if (args.action === 'open_app' && args.appId !== run.targetId) throw new CuError('POLICY_DENIED')
   if (args.action === 'key' && args.keys?.toLowerCase() === 'enter' && ctx.textPending)
     throw new CuError('TEXT_MISMATCH')
 
-  const before = args.action === 'open_app' ? undefined : latest(args, ctx.observation)
+  const before = args.action === 'open_app' ? undefined : latest(args, ctx)
+  const other = ctx.otherWindows.find((w) => w.id === args.windowId)
+  const window = args.action === 'focus_window' && other ? other : before?.window
   const nodes = [args.elementId, args.toElementId].flatMap((id) => (id ? [lookup(before, id)] : []))
   const place = before && resolve(args, before)
   // 보낼 수 없는 조작은 승인을 묻기 전에 거부한다
@@ -90,7 +109,8 @@ export async function performAction(args: ActArgs, ctx: ActionContext): Promise<
   )
   if (store.repeatCount(run.runId, fingerprint) >= MAX_REPEATS) throw new CuError('NOT_SUPPORTED', '같은 조작 반복')
 
-  const approvalId = await askIfNeeded(args, ctx, nodes, before, fingerprint)
+  const what = [args.action, ...nodes.map((n) => `"${shown(n)}"`), args.keys].filter(Boolean).join(' ')
+  const approvalId = await askIfNeeded(args, ctx, nodes, before, fingerprint, what)
   const actionId = ctx.newId('a')
   const prepared = store.prepareAction(
     {
@@ -99,7 +119,7 @@ export async function performAction(args: ActArgs, ctx: ActionContext): Promise<
       runId: run.runId,
       kind: args.action,
       target: {
-        window: before?.window.title ?? args.appId,
+        window: window?.title ?? args.appId,
         elements: ids(nodes),
         ...(args.box ? { box: args.box } : {}),
         ...(args.keys ? { keys: args.keys.toLowerCase() } : {}),
@@ -128,7 +148,8 @@ export async function performAction(args: ActArgs, ctx: ActionContext): Promise<
     const spot = from && 'windowPoint' in from ? from.windowPoint : nodes[0]?.bounds
     at = before && screenPoint(spot, before.window.bounds)
     if (at) await ctx.onPoint?.(at)
-    if (before && place) request = await recheck(args, ctx, before, nodes, place, approvalId !== undefined)
+    if (window && window === other) request = await recheckWindow(ctx, other)
+    else if (before && place) request = await recheck(args, ctx, before, nodes, place, approvalId !== undefined)
     if (hasMoved(mouse, await ctx.pointer?.())) return notSent('USER_TAKEOVER')
     if (ctx.signal?.aborted) return notSent('SESSION_UNAVAILABLE')
   } catch (error) {
@@ -139,8 +160,8 @@ export async function performAction(args: ActArgs, ctx: ActionContext): Promise<
   // 여기부터는 취소 신호를 넘기지 않는다. 보낸 입력의 결과를 확정하는 것이 먼저다
   const options = { requestId: actionId, physicalInput: run.physicalInput }
   const result = await (
-    request && before
-      ? ctx.driver.act(before.window.id, request, { ...options, deadlineMs: ACTION_MS })
+    request && window
+      ? ctx.driver.act(window.id, request, { ...options, deadlineMs: ACTION_MS })
       : ctx.driver.openApp(run.targetId, { ...options, deadlineMs: LAUNCH_MS })
   ).catch(() => ({ delivery: 'uncertain' as const, errorCode: undefined }))
 
@@ -202,6 +223,52 @@ export async function performAction(args: ActArgs, ctx: ActionContext): Promise<
   }
 }
 
+/** 사용자가 등록한 작업을 승인받아 실행한다. 제한 시간을 넘기면 어디까지 됐는지 알 수 없다 */
+async function performTask(args: ActArgs, ctx: ActionContext): Promise<ActionOutcome> {
+  const { store, clock, run } = ctx
+  const id = args.taskId ?? ''
+  const task = ctx.task?.(id)
+  if (!task) throw new CuError('POLICY_DENIED')
+  // 결과를 모르는 작업이 있으면 승인을 묻지 않는다
+  if (store.unknownActions(run.runId).length > 0) throw new CuError('DELIVERY_UNKNOWN')
+  const fingerprint = ctx.hash(JSON.stringify([run.runId, args.action, id]))
+  if (store.repeatCount(run.runId, fingerprint) >= MAX_REPEATS) throw new CuError('NOT_SUPPORTED', '같은 작업 반복')
+  const approvalId = await askIfNeeded(args, ctx, [], undefined, fingerprint, task.text)
+  const actionId = ctx.newId('a')
+  const prepared = store.prepareAction(
+    {
+      actionId,
+      requestId: ctx.newId('req'),
+      runId: run.runId,
+      kind: args.action,
+      target: { task: id },
+      fingerprint,
+      ...(approvalId ? { approvalId } : {}),
+    },
+    ctx.epoch,
+    clock.now(),
+  )
+  if (!prepared.ok) throw new CuError(prepared.code)
+  if (ctx.signal?.aborted || !store.markSent(actionId, ctx.epoch, clock.now())) {
+    const error = ctx.signal?.aborted ? 'SESSION_UNAVAILABLE' : 'LEASE_LOST'
+    store.settleAction(actionId, 'PREPARED', 'ERROR', clock.now(), { delivery: 'not_sent', errorCode: error })
+    return { actionId, status: 'ERROR', delivery: 'not_sent', error }
+  }
+
+  const result = await task.run().catch(() => ({ started: true, exitCode: null, output: '' }))
+  const [status, delivery, error]: [ActionStatus, ActionOutcome['delivery'], ErrorCode | undefined] = !result.started
+    ? ['ERROR', 'not_sent', 'NOT_SUPPORTED']
+    : result.exitCode === null
+      ? ['UNKNOWN', 'uncertain', 'DELIVERY_UNKNOWN']
+      : [result.exitCode === 0 ? 'VERIFIED' : 'FAILED', 'verified', undefined]
+  const more = { delivery, progress: status === 'VERIFIED', ...(error ? { errorCode: error } : {}) }
+  if (status === 'VERIFIED' || status === 'FAILED') {
+    store.settleAction(actionId, 'SENT', 'EXECUTED', clock.now(), { delivery })
+    store.settleAction(actionId, 'EXECUTED', status, clock.now(), more)
+  } else store.settleAction(actionId, 'SENT', status, clock.now(), more)
+  return { actionId, status, delivery, result, ...(error ? { error } : {}) }
+}
+
 /** 어느 한쪽이라도 읽지 못했으면 움직였다고 보지 않는다 */
 const hasMoved = (a: Point | undefined, b: Point | undefined): boolean =>
   a !== undefined && b !== undefined && Math.hypot(a.x - b.x, a.y - b.y) > MOVED
@@ -212,7 +279,7 @@ function checkArgs(args: ActArgs): void {
   }
   const start = Number(args.elementId !== undefined) + Number(args.box !== undefined)
   const end = Number(args.toElementId !== undefined) + Number(args.toBox !== undefined)
-  if (args.action !== 'open_app') need(args.observationId, 'observationId')
+  if (args.action !== 'open_app' && args.action !== 'run_task') need(args.observationId, 'observationId')
   switch (args.action) {
     case 'click':
     case 'double_click':
@@ -233,18 +300,21 @@ function checkArgs(args: ActArgs): void {
       return need(args.windowId, 'windowId')
     case 'open_app':
       return need(args.appId, 'appId')
+    case 'run_task':
+      return need(args.taskId, 'taskId')
     default:
       return args.action satisfies never
   }
 }
 
-function latest(args: ActArgs, observation: Observation | undefined): Observation {
+function latest(args: ActArgs, { observation, otherWindows }: ActionContext): Observation {
   const id = args.observationId ?? ''
   // 좌표는 모델이 본 이미지가 마지막 관측의 것이어야 한다
   const byPoint = args.box !== undefined || args.toBox !== undefined
   const known = observation?.id === id || (!byPoint && observation?.sameAs.has(id))
   if (!observation || !known) throw new CuError('STALE_OBSERVATION')
-  if (args.windowId && args.windowId !== observation.window.id) throw new CuError('STALE_OBSERVATION')
+  const other = args.action === 'focus_window' && otherWindows.some((w) => w.id === args.windowId)
+  if (args.windowId && args.windowId !== observation.window.id && !other) throw new CuError('STALE_OBSERVATION')
   return observation
 }
 
@@ -285,11 +355,13 @@ async function askIfNeeded(
   nodes: TreeNode[],
   before: Observation | undefined,
   fingerprint: string,
+  what: string,
 ): Promise<string | undefined> {
   const verdict = decide({
     args,
     nodes,
     sensitiveTarget: ctx.sensitiveTarget,
+    browserUi: before?.window.browserUi === true,
     allowClipboard: ctx.allowClipboard,
   })
   if (verdict.kind === 'deny') throw new CuError('POLICY_DENIED')
@@ -304,7 +376,7 @@ async function askIfNeeded(
   if (!store.transition(run.runId, 'RUNNING', 'WAIT_APPROVAL', clock.now())) throw new CuError('SESSION_UNAVAILABLE')
   const answer = await ctx.approve({
     window: before?.window.title ?? run.targetId,
-    action: [args.action, ...nodes.map((n) => `"${shown(n)}"`), args.keys].filter(Boolean).join(' '),
+    action: what,
     effect,
     timeoutMs: APPROVAL_MS,
   })
@@ -337,6 +409,7 @@ const HARMLESS = new Set(['scroll', 'focus_window', 'open_app'])
 /** 모델은 재개하면 보낸 조작을 새 요청으로 다시 만들 수 있다. 안내 문구만으로는 막지 못했다(검증 기록 17.2) */
 function isRepeat(sent: SentAction, args: ActArgs, nodes: TreeNode[]): boolean {
   if (sent.kind !== args.action || HARMLESS.has(sent.kind)) return false
+  if (args.action === 'run_task') return sent.target.task === args.taskId
   if (JSON.stringify(sent.target.elements ?? []) !== JSON.stringify(ids(nodes))) return false
   if (args.action === 'key') return sent.target.keys === args.keys?.toLowerCase()
   if (args.action !== 'type') return true
@@ -344,6 +417,12 @@ function isRepeat(sent: SentAction, args: ActArgs, nodes: TreeNode[]): boolean {
   const value = nodes[0]?.value
   const text = args.text ?? ''
   return sent.textLength === text.length && (value === undefined || normalize(value).includes(normalize(text)))
+}
+
+async function recheckWindow(ctx: ActionContext, wanted: WindowInfo): Promise<ActionRequest> {
+  const windows = await ctx.driver.listWindows(ctx.run.targetId, { deadlineMs: QUERY_MS })
+  if (!windows.some((w) => w.id === wanted.id && w.pid === wanted.pid)) throw new CuError('STALE_OBSERVATION')
+  return { kind: 'focus_window' }
 }
 
 /** 관측과 전송 사이에 화면이 바뀌었는지 다시 확인하고 드라이버 요청을 만든다 */
@@ -411,6 +490,7 @@ function toRequest(args: ActArgs, at: { from: Place | undefined; to: Place | und
     case 'focus_window':
       return { kind: 'focus_window' }
     case 'open_app':
+    case 'run_task':
       throw new CuError('INVALID_ARGS')
     default:
       return args.action satisfies never

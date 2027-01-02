@@ -1,0 +1,33 @@
+# 시작: docker compose -f docker/compose.yaml run --rm omni
+# 화면 보기: docker compose -f docker/compose.yaml run --rm --service-ports -e OMNI_SCREEN=1 omni
+# 한 번에 하나만 실행한다. --privileged, Docker 소켓, 홈 폴더 전체를 더하지 않는다
+name: pi-omni-use
+services:
+  omni:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile
+      target: app
+      args:
+        APPS: ${APPS:-}
+    image: pi-omni-use
+    # 브라우저 프로필의 잠금에 호스트 이름이 들어간다. 바뀌면 다른 PC가 쓰는 프로필로 본다
+    hostname: omni
+    init: true
+    shm_size: 1g
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges
+      - seccomp=./seccomp.json
+    extra_hosts:
+      - host.docker.internal:host-gateway
+    ports:
+      - 127.0.0.1:5900:5900
+    volumes:
+      - state:/home/omni/.local/share/pi-omni-use
+      - pi:/home/omni/.pi
+      - ${PROJECT_DIR:?읽을 프로젝트 폴더를 PROJECT_DIR로 정하세요}:/work:ro
+      - ${DATA_DIR:?캡처와 보고서를 둘 폴더를 DATA_DIR로 정하세요}:/data
+volumes:
+  state:
+  pi:

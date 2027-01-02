@@ -15,6 +15,8 @@ export interface WindowInfo {
   bounds: Rect
   active: boolean
   minimized: boolean
+  /** 페이지 밖의 브라우저 창. 설정과 권한을 바꿀 수 있어 더 엄격하게 다룬다 */
+  browserUi?: true
 }
 
 export interface Capabilities {
@@ -83,7 +85,31 @@ export interface ActionResult {
   elapsedMs: number
 }
 
+/** cancelled는 페이지가 그만둔 요청이다. 이동으로 취소된 것과 시간 초과를 구분할 수 없어 오류로 단정하지 않는다 */
+export type WebErrorKind = 'javascript' | 'http' | 'network' | 'cors' | 'blocked' | 'cancelled'
+
+/** 페이지에서 난 오류. 같은 오류는 하나로 묶는다. 쿼리 값, 헤더, 쿠키, 본문은 넣지 않는다 */
+export interface WebError {
+  kind: WebErrorKind
+  key: string
+  message: string
+  url?: string
+  count: number
+  firstAt: number
+  lastAt: number
+}
+
+export interface WebReport {
+  errors: WebError[]
+  /** 연결이 끊겨 오류를 수집하지 못한 구간 */
+  gaps: { from: number; to: number }[]
+}
+
 export interface DesktopDriver {
+  /** 실행을 시작하거나 재개하거나 대상을 바꿀 때 부른다. 웹 대상이면 전용 브라우저를 준비한다 */
+  prepare?(targetId: string, options: CallOptions): Promise<void>
+  /** 마지막으로 부른 뒤에 생긴 웹 오류. 웹을 다루지 않으면 없다 */
+  takeWebErrors?(): WebReport
   capabilities(options: CallOptions): Promise<Capabilities>
   listWindows(targetId: string, options: CallOptions): Promise<WindowInfo[]>
   getTree(windowId: string, options: CallOptions & { rootRef?: string }): Promise<Tree>
@@ -97,6 +123,21 @@ export interface DesktopDriver {
   releaseAll(options: CallOptions): Promise<'released' | 'unsupported'>
   /** 마우스의 현재 위치. 움직였는지 비교하는 데만 쓴다. 읽을 수 없는 환경에서는 없다 */
   pointer?(options: CallOptions): Promise<Point>
+}
+
+/** 등록한 점검이나 작업을 실행한 결과 */
+export interface CommandResult {
+  /** 프로그램을 시작하지 못했으면 거짓 */
+  started: boolean
+  /** 제한 시간을 넘겨 끝냈거나 신호로 끝났으면 null */
+  exitCode: number | null
+  /** 비밀값을 가리고 뒤쪽만 남긴 출력 */
+  output: string
+}
+
+/** 사용자 설정에 등록한 명령만 실행한다. 쉘을 거치지 않는다 */
+export interface SystemRunner {
+  run(command: { command: string; args?: string[]; timeoutSeconds?: number }): Promise<CommandResult>
 }
 
 export interface AwakeHold {
